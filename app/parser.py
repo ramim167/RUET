@@ -17,6 +17,13 @@ HISTORY_WINDOW = re.compile(
     r"\b(?:in|within|during|over)\s+the\s+"
     r"(?:(?:last|previous|preceding)\s+(\d+)\s+minutes\b|(\d+)\s+minutes\s+(?:before|preceding)\b)"
 )
+ELAPSED = re.compile(r"\b(?:minutes? (?:since|ago|have passed|has passed|had passed|elapsed)|"
+                     r"(?:time|minutes) (?:has |have |had )?(?:passed|elapsed) since|"
+                     r"(?:has|have|had) (?:passed|elapsed) since|"
+                     r"since the (?:customer's )?(?:latest|last))\b")
+DEVICE_CHANGE = re.compile(r"\b(?:device changes?|changed (?:their |the )?devices?|"
+                           r"switched (?:their |the )?devices?|switched to (?:a )?(?:new|another) device|"
+                           r"moved (?:the account )?to (?:a )?(?:new|another) device|moved the account)\b")
 
 
 class ParseError(Exception):
@@ -494,7 +501,7 @@ def identify_feature(low):
         kind, field = "max", "amount"
     elif re.search(r"\b(?:sum|total)\b", low):
         kind, field = "sum", "amount"
-    elif re.search(r"minutes? (?:since|ago|have passed|has passed|had passed)|since the (?:customer's )?(?:latest|last)", low) and window is None:
+    elif ELAPSED.search(low) and window is None:
         kind, field = "mins_since", None
     elif re.search(HISTORICAL_MEMO, low):
         kind, field = "latest", "memo"
@@ -507,7 +514,7 @@ def identify_feature(low):
     if kind == "mins_since" or (kind == "latest"):
         if "sim" in low:
             kinds = {"SIM_SWAP"}
-        elif re.search(r"device change|changed (?:their )?device|moved the account", low) and kind == "mins_since":
+        elif DEVICE_CHANGE.search(low) and kind == "mins_since":
             kinds = {"DEVICE_CHANGE"}
         elif "password" in low or "reset" in low:
             kinds = {"PASSWORD_RESET"}
@@ -599,7 +606,7 @@ def identify_fact(subj, full_low, op, value):
     if re.search(r'last active|inactive|dormant for', low):
         return 'event.customer.last_active_days'
     # features (history)
-    if windowed or re.search(r"minutes ago|minutes since|since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
+    if windowed or ELAPSED.search(lowall) or re.search(r"since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
         f = identify_feature(lowall)
         if f:
             return f

@@ -70,3 +70,10 @@ class WordingTests(unittest.TestCase):
         self.check_wording([
             'the customer’s age band is none of these: 60+, the number 60, "18-25"',
         ], "event.customer.age_band", "not_in", ["60+", 60, "18-25"])
+
+    def test_elapsed_time_since_device_change(self):
+        self.check_wording([
+            "5 minutes or less have passed since the customer moved to a new device",
+            "the time elapsed since the customer switched devices is 5 minutes or less",
+            "the customer switched to another device 5 minutes ago or less",
+        ], "f.mins_since_device_change", "lte", 5)
