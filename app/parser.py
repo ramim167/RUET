@@ -552,9 +552,10 @@ def flatten(c):
 
 def parse_rule(text):
     try:
-        then, stop = parse_outcome(text)
-        cond_text = strip_outcome(text)
-        cond_text, vals = protect(cond_text)
+        # Quoted values are data, even when they contain outcome/grouping words.
+        protected, vals = protect(text)
+        then, stop = parse_outcome(protected)
+        cond_text = strip_outcome(protected)
         cond_text = re.sub(r"\b(?:when|if)\b", " ", cond_text, count=1, flags=re.I)
         cond_text = re.sub(r"\s+", " ", cond_text)
         when = flatten(parse_cond(cond_text, vals))
