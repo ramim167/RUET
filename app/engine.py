@@ -64,15 +64,16 @@ class Session:
         self.responses = {}        # seq -> (status, body)
         self.canon = {}            # seq -> canonical payload of the stored event
         self.pending = {}          # seq -> Pending (arrived, waiting for its turn)
-        self.next_seq = 2
+        self.next_seq = 1
         self.given_up = set()
         self.history = []          # [(t, event)] processed valid events in seq order
         self.events = {}           # seq -> processed event
         self.holds = {}            # seq -> open/closed hold record
         self.hold_used = {}        # (date, hour) -> holds taken
         self.confirmed_fraud = set()
-        self.ruleset_task = None   # asyncio.Task -> (compiled_ruleset, ok)
-        self.ruleset = None        # compiled ruleset in force
+        # A failed SESSION_START still creates a night with its supplied default.
+        self.ruleset = {"version": cfg["rules"]["version"],
+                        "default": dict(cfg["rules"]["default"]), "rules": []}
         self.current = None        # Pending being processed right now
         self.wake = asyncio.Event()
         self.last_activity = time.monotonic()
@@ -143,18 +144,15 @@ class Engine:
 
     # ---------------------------------------------------------- SESSION_START
     async def _start(self, ev):
+        canon = canonical(ev)
         sess = Session(ev)
         self.sessions[sess.id] = sess
-        sess.ruleset_task = asyncio.ensure_future(compile_ruleset(ev["config"]["rules"]))
-        t = datetime.fromisoformat(ev["ts"]).timestamp()
-        sess.history.append((t, ev))
-        sess.events[1] = ev
-        resp = (200, ack())
-        sess.responses[1] = resp
-        sess.canon[1] = canonical(ev)
+        ev["_compile"] = asyncio.ensure_future(compile_ruleset(ev["config"]["rules"]))
+        fut = asyncio.get_running_loop().create_future()
+        sess.pending[1] = Pending(ev, canon, fut, time.monotonic())
         sess.task = asyncio.ensure_future(self._run(sess))
         self._gc()
-        return resp
+        return await asyncio.shield(fut)
 
     def _gc(self):
         now = time.monotonic()
@@ -229,13 +227,14 @@ class Engine:
         elif typ in MONEY_OUT:
             resp = await self._money_out(sess, ev, t)
         else:
-            if typ == "RULES_UPDATE":
-                sess.ruleset_task = ev.pop("_compile", None) or \
-                    asyncio.ensure_future(compile_ruleset(ev["rules"]))
-                sess.ruleset = None
-            elif typ == "ANALYST_VERDICT":
-                self._verdict(sess, ev)
-            resp = (200, ack())
+            if typ in ("SESSION_START", "RULES_UPDATE"):
+                rs = ev["config"]["rules"] if typ == "SESSION_START" else ev["rules"]
+                task = ev.pop("_compile", None) or asyncio.ensure_future(compile_ruleset(rs))
+                resp = await self._install_ruleset(sess, task)
+            else:
+                if typ == "ANALYST_VERDICT":
+                    self._verdict(sess, ev)
+                resp = (200, ack())
         ev.pop("_compile", None)
         sess.history.append((t, ev))
         sess.events[seq] = ev
@@ -250,16 +249,16 @@ class Engine:
                      "explanation": f"Money coming in ({ev['type']}) is always credited: "
                                     f"+{ev['amount']} Taka, available balance now {bal}."}
 
-    async def _current_ruleset(self, sess):
-        if sess.ruleset is None and sess.ruleset_task is not None:
-            try:
-                rs, ok = await sess.ruleset_task
-            except Exception:
-                log.exception("ruleset compile crashed")
-                rs = {"version": None, "default": {"decision": "APPROVE", "reason": "NONE"}, "rules": []}
-            sess.ruleset = rs
-        return sess.ruleset or {"version": None, "default": {"decision": "APPROVE", "reason": "NONE"},
-                                "rules": []}
+    async def _install_ruleset(self, sess, task):
+        try:
+            rs, ok = await task
+        except Exception:
+            log.exception("ruleset compile crashed")
+            return err(422, "COMPILATION_FAILED")
+        if not ok:
+            return err(422, "COMPILATION_FAILED")
+        sess.ruleset = rs
+        return 200, ack()
 
     async def _money_out(self, sess, ev, t):
         acct, amt, seq = ev["account_id"], ev["amount"], ev["seq"]
@@ -275,7 +274,7 @@ class Engine:
                          "actions": [], "balance_after": avail, "facts": {},
                          "explanation": f"Available balance {avail} is lower than the amount {amt}."}
         # step 4: rule engine
-        rs = await self._current_ruleset(sess)
+        rs = sess.ruleset
         ctx = FactContext(ev, t, sess.history, sess)
         matched = []
         for rule in rs["rules"]:

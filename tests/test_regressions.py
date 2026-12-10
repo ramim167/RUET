@@ -8,6 +8,7 @@ import httpx
 
 from app.engine import ENGINE
 from app.main import app
+from app import compiler
 from tests.test_engine import CUST, Night, ruleset
 
 
@@ -68,6 +69,97 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body['decision'], 'DECLINE')
         self.assertEqual(body['balance_after'], 100000)
         self.assertEqual(body['matched_rules'], ['E'])
+
+    def partial_rules(self):
+        return {'version': 'PARTIAL', 'default': {'decision': 'DECLINE', 'reason': 'MULE_ACTIVITY'},
+                'rules': [{'id': 'P', 'priority': 1, 'enabled': True, 'text': 'first valid rule'},
+                          {'id': 'F', 'priority': 2, 'enabled': True, 'text': 'second valid rule'}]}
+
+    async def partial_compile(self, text, budget):
+        # Simulate a translator that understands only one of two valid texts.
+        if text == 'second valid rule':
+            return None
+        return {'when': {'all': []}, 'then': {'decision': 'APPROVE', 'reason': 'NONE',
+                                             'freeze': False}, 'stop': False}
+
+    async def test_failed_start_keeps_config_default_and_repeats_422(self):
+        n = Night(self.client, self.partial_rules())
+        start = n.start_event()
+        with patch('app.compiler.compile_rule', side_effect=self.partial_compile):
+            self.assertEqual(await n.post(start), (422, {'error': 'COMPILATION_FAILED'}))
+        self.assertEqual(await n.post(start), (422, {'error': 'COMPILATION_FAILED'}))
+        status, body = await n.post(n.transfer(2, 1, 1000))
+        self.assertEqual(status, 200)
+        self.assertEqual(body['decision'], 'DECLINE')
+        self.assertEqual(body['reason_codes'], ['MULE_ACTIVITY'])
+        self.assertEqual(body['matched_rules'], [])
+        self.assertEqual(body['balance_after'], 100000)
+
+    async def test_failed_update_is_atomic_and_can_be_followed_by_success(self):
+        n = Night(self.client, ruleset('T-HOLD-BIG'))
+        await n.post(n.start_event())
+        update = n.ev(2, 'RULES_UPDATE', 1, rules=self.partial_rules())
+        with patch('app.compiler.compile_rule', side_effect=self.partial_compile):
+            self.assertEqual(await n.post(update), (422, {'error': 'COMPILATION_FAILED'}))
+        status, body = await n.post(n.transfer(3, 2, 30000))
+        self.assertEqual(status, 200)
+        self.assertEqual(body['decision'], 'HOLD')
+        self.assertEqual(body['matched_rules'], ['T-HOLD-BIG'])
+        self.assertEqual(body['balance_after'], 70000)
+        self.assertEqual((await n.post(n.ev(4, 'RULES_UPDATE', 3, rules=ruleset())))[0], 200)
+        self.assertEqual((await n.post(n.transfer(5, 4, 1000)))[1]['decision'], 'APPROVE')
+        self.assertEqual(await n.post(update), (422, {'error': 'COMPILATION_FAILED'}))
+        changed = dict(update, rules=dict(update['rules'], version='CHANGED'))
+        self.assertEqual(await n.post(changed), (409, {'error': 'PAYLOAD_MISMATCH'}))
+
+    async def test_start_and_its_duplicates_wait_for_compilation(self):
+        n = Night(self.client, ruleset())
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_compile(rs):
+            entered.set()
+            await release.wait()
+            return {'version': rs['version'], 'default': rs['default'], 'rules': []}, True
+
+        with patch('app.engine.compile_ruleset', side_effect=slow_compile):
+            first = asyncio.create_task(n.post(n.start_event()))
+            await asyncio.wait_for(entered.wait(), 1)
+            duplicate = asyncio.create_task(n.post(n.start_event()))
+            await asyncio.sleep(0.02)
+            self.assertFalse(first.done(), 'ACK sent before compilation finished')
+            self.assertFalse(duplicate.done())
+            release.set()
+            a, b = await asyncio.gather(first, duplicate)
+            self.assertEqual(a, b)
+            self.assertEqual(a[0], 200)
+            self.assertEqual(a[1]['decision'], 'ACK')
+
+    async def test_compile_timeout_never_installs_partial_rules(self):
+        async def slow_rule(text, budget):
+            await asyncio.sleep(1)
+        with patch('app.compiler.compile_rule', side_effect=slow_rule):
+            rs, ok = await compiler.compile_ruleset(self.partial_rules(), budget=0.02)
+        self.assertFalse(ok)
+        self.assertEqual(rs['rules'], [])
+
+    async def test_rule_budget_leaves_time_for_fallback(self):
+        async def exhausted_model(text, budget):
+            await asyncio.sleep(budget)
+            return await self.partial_compile('first valid rule', budget)
+        with patch('app.compiler.compile_rule', side_effect=exhausted_model):
+            rs, ok = await compiler.compile_ruleset(self.partial_rules(), budget=0.4)
+        self.assertTrue(ok)
+        self.assertEqual(len(rs['rules']), 2)
+
+    async def test_compile_exception_never_installs_partial_rules(self):
+        async def crashed_rule(text, budget):
+            if text == 'second valid rule':
+                raise RuntimeError('translator unavailable')
+            return await self.partial_compile(text, budget)
+        with patch('app.compiler.compile_rule', side_effect=crashed_rule):
+            rs, ok = await compiler.compile_ruleset(self.partial_rules())
+        self.assertFalse(ok)
+        self.assertEqual(rs['rules'], [])
 
 
 if __name__ == '__main__':

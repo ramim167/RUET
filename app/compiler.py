@@ -418,11 +418,20 @@ async def compile_ruleset(rs, budget=6.5):
     default = rs.get("default") or {}
     ordered = sorted([r for r in rules if isinstance(r, dict)], key=_sort_key)
     enabled = [r for r in ordered if r.get("enabled") is True]
-    results = await asyncio.gather(*(compile_rule(r.get("text"), budget) for r in enabled))
+    # Leave time to return the deterministic fallback after an LLM timeout,
+    # before the enclosing ruleset deadline expires.
+    rule_budget = max(0.0, budget - min(0.1, budget / 10))
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*(compile_rule(r.get("text"), rule_budget) for r in enabled),
+                           return_exceptions=True), timeout=budget)
+    except asyncio.TimeoutError:
+        log.error("ruleset compilation exceeded %.2f s", budget)
+        results = [None] * len(enabled)
     compiled = []
     ok = True
     for r, c in zip(enabled, results):
-        if c is None:
+        if not isinstance(c, dict):
             ok = False
             log.error("could not compile rule %s: %r", r.get("id"), r.get("text"))
             continue
@@ -432,4 +441,4 @@ async def compile_ruleset(rs, budget=6.5):
     d = default.get("decision") if default.get("decision") in DECISIONS else "APPROVE"
     reason = default.get("reason") if default.get("reason") in REASONS else "NONE"
     return {"version": rs.get("version"), "default": {"decision": d, "reason": reason},
-            "rules": compiled}, ok
+            "rules": compiled if ok else []}, ok
