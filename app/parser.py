@@ -11,6 +11,8 @@ import re
 from .keywords import FEATURES, OUT
 
 NUM = r"(-?\d+)"
+RECENT = r"\b(?:most recent|latest|last|previous)\b"
+HISTORICAL_MEMO = rf"(?=.*\bmemo\b)(?=.*{RECENT})(?=.*\btransfers?\b)"
 
 
 class ParseError(Exception):
@@ -487,7 +489,7 @@ def identify_feature(low):
         kind, field = "sum", "amount"
     elif re.search(r"minutes? (?:since|ago|have passed|has passed|had passed)|since the (?:customer's )?(?:latest|last)", low) and window is None:
         kind, field = "mins_since", None
-    elif re.search(r"\bmemo\b", low) and re.search(r"latest|last|previous", low):
+    elif re.search(HISTORICAL_MEMO, low):
         kind, field = "latest", "memo"
     elif re.search(r"reset method|method of the (?:latest|last)|how .* password was reset", low) and re.search(r"latest|last|previous", low):
         kind, field = "latest", "method"
@@ -550,6 +552,8 @@ def identify_feature(low):
 def identify_fact(subj, full_low, op, value):
     low = subj.lower()
     lowall = full_low
+    if re.search(HISTORICAL_MEMO, low):
+        return identify_feature(low) or "undefined.earlier_memo"
     # built-ins and simple fields first
     is_hist = re.search(r"\b(?:sum|total|number of|largest|biggest|different)\b|minutes before", lowall)
     if re.search(r"never (?:paid|sent money to|transferred to)|new payee|payee .* is new|payee is new", lowall) and not is_hist:
