@@ -57,6 +57,8 @@ def _settings():
 
 
 def llm_configured():
+    if os.environ.get("NIGHTWATCH_DISABLE_LLM") == "1":
+        return False
     s = _settings()
     return bool(s["token"] or s["key"])
 
@@ -256,13 +258,53 @@ def _guard_event_type(text, rule):
     return dict(rule, when=new_when)
 
 
+class RateLimited(Exception):
+    pass
+
+
+class RateLimiter:
+    """Sliding-window limiter shared by every LLM call (the key allows 60/min)."""
+
+    def __init__(self, per_minute):
+        self.per_minute = per_minute
+        self.stamps = []
+        self.blocked_until = 0.0
+
+    async def acquire(self, deadline):
+        while True:
+            now = time.monotonic()
+            if now < self.blocked_until:
+                raise RateLimited("provider rate limit cool-down")
+            self.stamps = [t for t in self.stamps if now - t < 60.0]
+            if len(self.stamps) < self.per_minute:
+                self.stamps.append(now)
+                return
+            wait = 60.0 - (now - self.stamps[0]) + 0.01
+            if now + wait > deadline - 1.0:
+                raise RateLimited("local rate limit")
+            await asyncio.sleep(wait)
+
+    def cool_down(self, seconds=20.0):
+        self.blocked_until = time.monotonic() + seconds
+
+
+LIMITER = RateLimiter(int(os.environ.get("NIGHTWATCH_RPM", "50")))
+
+
 async def _compile_one(text, model, deadline):
     feedback = None
     for attempt in range(2):
         remaining = deadline - time.monotonic()
         if remaining < 0.5:
             raise TimeoutError("no time left for LLM")
-        reply = await _llm_call(text, model, remaining, feedback)
+        await LIMITER.acquire(deadline)
+        try:
+            reply = await _llm_call(text, model, deadline - time.monotonic(), feedback)
+        except RuntimeError as e:
+            if "HTTP 429" in str(e):
+                LIMITER.cool_down()
+                raise RateLimited(str(e))
+            raise
         try:
             return _guard_event_type(text, normalize(_extract_json(reply)))
         except (BadRule, json.JSONDecodeError, ValueError) as e:
@@ -275,55 +317,56 @@ def _canon(x):
     return json.dumps(x, sort_keys=True, ensure_ascii=False)
 
 
-async def _arbitrate(text, cands, model, deadline):
-    remaining = deadline - time.monotonic()
-    if remaining < 0.8:
-        raise TimeoutError("no time to arbitrate")
-    note = ("Two compilers disagree on this text. Candidates:\n" +
-            "\n".join(f"{i + 1}. {_canon(c)}" for i, c in enumerate(cands)) +
-            "\nRe-read the text word by word against the conventions and keyword table and return the "
-            "single correct compilation (it may differ from both). JSON object only.")
-    reply = await _llm_call(text + "\n\n" + note, model, remaining)
-    return _guard_event_type(text, normalize(_extract_json(reply)))
+def _parsed(text):
+    try:
+        p = rule_parser.parse_rule(text)
+        return normalize(p) if p is not None else None
+    except Exception:
+        return None
 
 
 async def _compile_llm(text, deadline):
-    """Compile with two models in parallel; arbitrate if they disagree."""
+    """Primary model + deterministic parser vote; a second model breaks ties.
+
+    Usually one LLM call per rule (keeps us far below the key's 60 req/min).
+    """
     s = _settings()
     models = [m.strip() for m in os.environ.get(
-        "NIGHTWATCH_MODELS", f"{s['model']},claude-opus-5-5").split(",") if m.strip()]
-    models = list(dict.fromkeys(models))[:2]
-    vote_deadline = deadline - 1.8 if len(models) > 1 else deadline
-    tasks = [asyncio.ensure_future(_compile_one(text, m, vote_deadline)) for m in models]
-    results = []
-    for t in tasks:
-        try:
-            results.append(await t)
-        except Exception as e:
-            log.warning("compile with one model failed: %s", e)
-            results.append(None)
-    good = [r for r in results if r is not None]
-    if not good:
-        # last chance: single model with whatever time is left
-        return await _compile_one(text, models[0], deadline)
-    if len(good) == 1 or all(_canon(g) == _canon(good[0]) for g in good):
-        return good[0]
-    # the deterministic parser breaks the tie when it agrees with one model
+        "NIGHTWATCH_MODELS", "claude-opus-5-5,claude-sonnet-5-5").split(",") if m.strip()]
+    models = list(dict.fromkeys(models)) or [s["model"]]
+    parsed = _parsed(text)
+    r1 = None
+    limited = False
     try:
-        p = rule_parser.parse_rule(text)
-        if p is not None:
-            p = normalize(p)
-            for g in good:
-                if _canon(g) == _canon(p):
-                    log.info("parser broke the tie")
-                    return g
-    except Exception:
-        pass
-    try:
-        return await _arbitrate(text, good, models[-1], deadline)
+        r1 = await _compile_one(text, models[0], deadline - (1.5 if len(models) > 1 else 0))
+    except RateLimited as e:
+        limited = True
+        log.warning("rate limited: %s", e)
     except Exception as e:
-        log.warning("arbitration failed: %s", e)
-        return good[-1]
+        log.warning("primary model failed: %s", e)
+    if r1 is not None and parsed is not None and _canon(r1) == _canon(parsed):
+        return r1
+    if limited and parsed is not None:
+        return parsed
+    if len(models) < 2:
+        if r1 is not None:
+            return r1
+        if parsed is not None:
+            return parsed
+        raise BadRule("no compilation")
+    r2 = None
+    try:
+        r2 = await _compile_one(text, models[1], deadline)
+    except Exception as e:
+        log.warning("secondary model failed: %s", e)
+    cands = [c for c in (r1, r2, parsed) if c is not None]
+    if not cands:
+        raise BadRule("no compilation")
+    # majority vote; ties go to the primary model, then the secondary
+    for c in cands:
+        if sum(_canon(c) == _canon(d) for d in cands) >= 2:
+            return c
+    return r1 or r2 or parsed
 
 
 async def _compile_uncached(text, budget):

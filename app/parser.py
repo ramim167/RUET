@@ -281,6 +281,11 @@ def parse_leaf(s, vals):
         if m:
             op, value, subj = "eq", typed_value(m.group(1), vals), s[:m.start()] + " " + s[m.end():]
     if op is None:
+        qs = re.findall(r"QSTR(\d+)", s)
+        if len(qs) == 1:
+            m = re.search(r"(?:the\s+string\s+)?QSTR\d+", s)
+            op, value, subj = "eq", vals[int(qs[0])], s[:m.start()] + " " + s[m.end():]
+    if op is None:
         f, v = plain_enum(low)
         age = None
         if re.search(r"\baged\b", low):
@@ -364,7 +369,7 @@ def _key(low, kinds):
 def identify_feature(low):
     win = re.search(r"(?:in|within|during)\s+the\s+(?:last\s+)?(\d+)\s+minutes", low)
     window = int(win.group(1)) if win else None
-    inc = bool(re.search(r"including this one|counting this one|this one (?:too|also|included)|this one counts|current (?:one|event) (?:also )?counts|also counts|including the current", low))
+    inc = bool(re.search(r"(?<!not )(?<!without )(?:including this one|counting this one|this one (?:too|also|included)|this one counts|current (?:one|event) (?:also )?counts|also counts|including the current)", low))         and not re.search(r"not counting this one|not including this one|excluding this one|this one does not count|without this one", low)
     kinds = _kinds(low)
     if re.search(r"different (?:mfs )?agents?", low):
         kind, field = "distinct", "agent_id"
@@ -444,7 +449,8 @@ def identify_fact(subj, full_low, op, value):
     low = subj.lower()
     lowall = full_low
     # built-ins and simple fields first
-    if re.search(r"never (?:paid|sent money to|transferred to)|new payee|payee .* is new|payee is new", lowall):
+    is_hist = re.search(r"\b(?:sum|total|number of|largest|biggest|different)\b|minutes before", lowall)
+    if re.search(r"never (?:paid|sent money to|transferred to)|new payee|payee .* is new|payee is new", lowall) and not is_hist:
         if op is None:
             return {"fact": "counterparty.is_new", "op": "eq", "value": True}
         return "counterparty.is_new"
@@ -467,6 +473,10 @@ def identify_fact(subj, full_low, op, value):
         return "txn.hour"
     if re.search(r"(?:available )?balance|could still spend", lowall):
         return "account.balance"
+    if re.search(r"(?:latest|last|previous|most recent) password reset", lowall) and re.search(r"done by|method|was reset by|by way of|using", low):
+        return "f.last_reset_method"
+    if re.search(r"new device of (?:the|their|that) (?:latest|last)|device .* (?:latest|last) device change", low):
+        return "f.new_device"
     # features (history)
     if re.search(r"minutes before|minutes ago|minutes since|since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
         f = identify_feature(lowall)

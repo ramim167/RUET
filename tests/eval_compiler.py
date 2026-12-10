@@ -10,6 +10,11 @@ import time
 
 from app import compiler, parser
 from tests.compiler_cases import CASES
+from tests.compiler_cases2 import CASES2
+if len(sys.argv) > 2 and sys.argv[2] == "2":
+    CASES = CASES2
+elif len(sys.argv) > 2 and sys.argv[2] == "all":
+    CASES = CASES + CASES2
 
 
 def _undef(x):
