@@ -271,7 +271,8 @@ EVENT_TYPE_NAMES = {
 
 def parse_value_list(s, vals):
     items = []
-    for item in re.split(r'\s*,\s*|\s+(?:and|or)\s+(?!more\b|less\b|fewer\b)', s):
+    for item in re.split(r'\s*,\s*(?:(?:and|or)\s+)?'
+                         r'|\s+(?:and|or)\s+(?!more\b|less\b|fewer\b|over\b|above\b)', s, flags=re.I):
         item = clean(item)
         if not item:
             continue

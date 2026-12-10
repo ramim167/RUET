@@ -79,6 +79,14 @@ class WordingTests(unittest.TestCase):
             "the customer’s age band is none of the following bands: 18-25 and 60+",
         ], "event.customer.age_band", "not_in", ["18-25", "60+"])
 
+    def test_value_list_with_an_oxford_comma(self):
+        self.check_wording([
+            "the hour shown by a clock in Dhaka is one of these: the number 4, or the number 5",
+        ], "txn.hour", "in", [4, 5])
+        self.check_wording([
+            'the memo contains any of these, ignoring case: "rent", "food", and "bills"',
+        ], "event.memo", "contains_any", ["rent", "food", "bills"])
+
     def test_elapsed_time_since_device_change(self):
         self.check_wording([
             "5 minutes or less have passed since the customer moved to a new device",
