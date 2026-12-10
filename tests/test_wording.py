@@ -35,3 +35,16 @@ class WordingTests(unittest.TestCase):
             "the funds still available to the customer are less than 20000",
             "the customer's spendable funds are less than 20000",
         ], "account.balance", "lt", 20000)
+
+    def test_previous_and_preceding_windows(self):
+        payment = "the same account made at least 1 outgoing payment (a transfer, MFS cash-out, card payment or bill payment)"
+        self.check_wording([
+            f"{payment} in the previous 10 minutes",
+            f"{payment} during the preceding 10 minutes",
+            f"{payment} in the 10 minutes preceding this event",
+        ], "f.out_count_10m", "gte", 1)
+
+    def test_undefined_window_does_not_read_current_event(self):
+        rule = parse_rule("If the same account's number of transfers in the preceding 13 minutes "
+                          "is at least 2, hold it as mule activity and keep checking the rest.")
+        self.assertTrue(rule["when"]["fact"].startswith("undefined."))

@@ -13,6 +13,10 @@ from .keywords import FEATURES, OUT
 NUM = r"(-?\d+)"
 RECENT = r"\b(?:most recent|latest|last|previous)\b"
 HISTORICAL_MEMO = rf"(?=.*\bmemo\b)(?=.*{RECENT})(?=.*\btransfers?\b)"
+HISTORY_WINDOW = re.compile(
+    r"\b(?:in|within|during|over)\s+the\s+"
+    r"(?:(?:last|previous|preceding)\s+(\d+)\s+minutes\b|(\d+)\s+minutes\s+(?:before|preceding)\b)"
+)
 
 
 class ParseError(Exception):
@@ -471,8 +475,8 @@ def _key(low, kinds):
 
 
 def identify_feature(low):
-    win = re.search(r"(?:in|within|during)\s+the\s+(?:last\s+)?(\d+)\s+minutes", low)
-    window = int(win.group(1)) if win else None
+    win = HISTORY_WINDOW.search(low)
+    window = int(win.group(1) or win.group(2)) if win else None
     inc = bool(re.search(r"(?<!not )(?<!without )(?:including this one|counting this one|this one (?:too|also|included)|this one counts|current (?:one|event) (?:also )?counts|also counts|including the current)", low))         and not re.search(r"not counting this one|not including this one|excluding this one|this one does not count|without this one", low)
     kinds = _kinds(low)
     if re.search(r"different (?:mfs )?agents?", low):
@@ -555,7 +559,8 @@ def identify_fact(subj, full_low, op, value):
     if re.search(HISTORICAL_MEMO, low):
         return identify_feature(low) or "undefined.earlier_memo"
     # built-ins and simple fields first
-    is_hist = re.search(r"\b(?:sum|total|number of|largest|biggest|different)\b|minutes before", lowall)
+    windowed = HISTORY_WINDOW.search(lowall)
+    is_hist = windowed or re.search(r"\b(?:sum|total|number of|largest|biggest|different)\b", lowall)
     if re.search(r"never (?:paid|sent money to|transferred to)|new payee|payee .* is new|payee is new", lowall) and not is_hist:
         if op is None:
             return {"fact": "counterparty.is_new", "op": "eq", "value": True}
@@ -591,11 +596,11 @@ def identify_fact(subj, full_low, op, value):
     if re.search(r'last active|inactive|dormant for', low):
         return 'event.customer.last_active_days'
     # features (history)
-    if re.search(r"minutes before|minutes ago|minutes since|since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
+    if windowed or re.search(r"minutes ago|minutes since|since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
         f = identify_feature(lowall)
         if f:
             return f
-        if re.search(r"minutes before|number of|times|different|sum|total|largest|already", lowall):
+        if windowed or re.search(r"number of|times|different|sum|total|largest|already", lowall):
             name = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:40] or "feature"
             return "undefined." + name
     # event fields
