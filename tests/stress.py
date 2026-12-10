@@ -73,7 +73,8 @@ async def main(base, n):
         fails = await asyncio.gather(*(one_night(client, night, k, stats) for k in range(n)))
     print(f"{n} nights, {sum(fails)} failed deliveries, total {time.monotonic() - t0:.1f}s, "
           f"max request latency {max(stats):.2f}s")
+    return sum(fails)
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 8))
+    sys.exit(bool(asyncio.run(main(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 8))))

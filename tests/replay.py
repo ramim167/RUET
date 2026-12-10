@@ -13,7 +13,10 @@ import uuid
 
 import httpx
 
-GRADED = ["decision", "reason_codes", "matched_rules", "actions", "balance_after", "facts", "error"]
+from app.evaluator import jeq
+from app.keywords import ECHO_FACTS
+
+GRADED = ["decision", "reason_codes", "matched_rules", "actions", "balance_after", "error"]
 
 
 def compare(expected_status, expected, status, got):
@@ -23,15 +26,20 @@ def compare(expected_status, expected, status, got):
     for k in GRADED:
         if k not in expected:
             continue
-        if k == "facts":
-            ef, gf = expected.get("facts") or {}, (got or {}).get("facts") or {}
-            for fk, fv in ef.items():
-                gv = gf.get(fk, "<absent>")
-                if json.dumps(gv) != json.dumps(fv):
-                    problems.append(f"facts.{fk}: {gv!r} != {fv!r}")
-            continue
-        if json.dumps((got or {}).get(k)) != json.dumps(expected[k]):
+        if not jeq((got or {}).get(k), expected[k]):
             problems.append(f"{k}: {(got or {}).get(k)!r} != {expected[k]!r}")
+    expected_facts = expected.get("facts", {})
+    actual_facts = (got or {}).get("facts", {})
+    if not isinstance(actual_facts, dict):
+        problems.append(f"facts must be an object, got {actual_facts!r}")
+        return problems
+    for name in sorted((expected_facts.keys() | actual_facts.keys()) & ECHO_FACTS):
+        if name not in actual_facts:
+            problems.append(f"facts.{name} missing (expected {expected_facts[name]!r})")
+        elif name not in expected_facts:
+            problems.append(f"facts.{name} is not read by the expected ruleset")
+        elif not jeq(actual_facts[name], expected_facts[name]):
+            problems.append(f"facts.{name}: {actual_facts[name]!r} != {expected_facts[name]!r}")
     return problems
 
 
