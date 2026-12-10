@@ -111,6 +111,15 @@ class WordingTests(unittest.TestCase):
             'the payee’s name is "O’Connor"',
         ], "event.counterparty.name", "eq", "O’Connor")
 
+    def test_latest_password_reset_method(self):
+        self.check_wording([
+            'how the account’s latest earlier password reset was done is "CALL_CENTER"',
+            'the method used for the customer’s most recent earlier password reset is "CALL_CENTER"',
+        ], "f.last_reset_method", "eq", "CALL_CENTER")
+        self.check_wording([
+            'how the password was reset is "CALL_CENTER"',
+        ], "event.method", "eq", "CALL_CENTER")
+
     def test_typographic_stop_phrase_preserves_the_condition(self):
         rule = parse_rule("If the amount is at least 5000, decline it as an account takeover "
                           "and don’t check any further rules.")

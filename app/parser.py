@@ -608,7 +608,9 @@ def identify_fact(subj, full_low, op, value):
         return "txn.hour"
     if re.search(r"\bbalance\b|could still spend|\b(?:available|spendable) funds\b|funds (?:still )?available", low):
         return "account.balance"
-    if re.search(r"(?:latest|last|previous|most recent) password reset", lowall) and re.search(r"done by|method|was reset by|by way of|using", low):
+    if re.search(RECENT, low) and re.search(r"\bpassword (?:was )?reset\b", low) and re.search(
+        r"\b(?:method|how|done by|was reset by|by way of|using)\b", low
+    ):
         return "f.last_reset_method"
     if re.search(r"\bdevice\b", low) and (
         re.search(RECENT, low) and DEVICE_CHANGE.search(low)
