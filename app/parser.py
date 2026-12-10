@@ -497,13 +497,13 @@ def identify_feature(low):
     window = int(win.group(1) or win.group(2)) if win else None
     inc = bool(re.search(r"(?<!not )(?<!without )(?:including this one|counting this one|this one (?:too|also|included)|this one counts|current (?:one|event) (?:also )?counts|also counts|including the current)", low))         and not re.search(r"not counting this one|not including this one|excluding this one|this one does not count|without this one", low)
     kinds = _kinds(low)
-    if re.search(r"different (?:mfs )?agents?", low):
+    if re.search(r"(?:different|distinct) (?:mfs )?agents?", low):
         kind, field = "distinct", "agent_id"
-    elif re.search(r"different (?:sending |sender )?accounts?|different senders?|different payers?", low):
+    elif re.search(r"(?:different|distinct) (?:(?:sending |sender )?accounts?|senders?|payers?)", low):
         kind, field = "distinct", "account_id"
-    elif re.search(r"different (?:customers|people)", low):
+    elif re.search(r"(?:different|distinct) (?:customers|people)", low):
         kind, field = "distinct", "customer.id"
-    elif re.search(r"different devices", low):
+    elif re.search(r"(?:different|distinct) devices", low):
         kind, field = "distinct", "device_id"
     elif re.search(r"\b(?:largest|biggest|highest|maximum|max)\b", low):
         kind, field = "max", "amount"

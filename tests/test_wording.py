@@ -49,6 +49,12 @@ class WordingTests(unittest.TestCase):
                           "is at least 2, hold it as mule activity and keep checking the rest.")
         self.assertTrue(rule["when"]["fact"].startswith("undefined."))
 
+    def test_distinct_history_counts(self):
+        self.check_wording([
+            "the number of distinct devices for logins of that same customer in the previous 60 minutes is 2 or more",
+            "the number of distinct devices the same customer used to sign in in the previous 60 minutes is at least 2",
+        ], "f.devices_60m", "gte", 2)
+
     def test_successful_sign_in_history(self):
         self.check_wording([
             "the customer last signed in successfully 10 minutes ago or less",
