@@ -26,10 +26,11 @@ log = logging.getLogger("nightwatch.compiler")
 ROOT = Path(__file__).resolve().parent.parent
 CACHE_DIR = Path(os.environ.get("NIGHTWATCH_CACHE_DIR", ROOT / "cache"))
 SEED_FILE = ROOT / "app" / "seed_rules.json"
+CACHE_SCHEMA_VERSION = 2
 
 
 def load_env_file():
-    """Load KEY=VALUE pairs from .env (non-empty values override the OS env)."""
+    """Load local defaults without overriding explicitly configured host values."""
     p = ROOT / ".env"
     if not p.exists():
         return
@@ -40,7 +41,7 @@ def load_env_file():
         k, v = line.split("=", 1)
         k, v = k.strip(), v.strip().strip('"').strip("'")
         if v:
-            os.environ[k] = v
+            os.environ.setdefault(k, v)
 
 
 load_env_file()
@@ -150,6 +151,10 @@ class RuleCache:
         for p in (SEED_FILE, self.path):
             try:
                 data = json.loads(Path(p).read_text(encoding="utf-8"))
+                if p == self.path:
+                    if data.get("schema_version") != CACHE_SCHEMA_VERSION:
+                        continue  # old generated translations may contain fixed parser bugs
+                    data = data["rules"]
                 for k, v in data.items():
                     try:
                         self.mem[k] = normalize(v["rule"]) | {"source": v.get("source", "seed")}
@@ -169,11 +174,14 @@ class RuleCache:
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
             out = {}
             if self.path.exists():
-                out = json.loads(self.path.read_text(encoding="utf-8"))
+                previous = json.loads(self.path.read_text(encoding="utf-8"))
+                if previous.get("schema_version") == CACHE_SCHEMA_VERSION:
+                    out = previous["rules"]
             out[_h(text)] = {"text": text, "rule": {k: v for k, v in rule.items() if k != "source"},
                              "source": source}
             tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.write_text(json.dumps({"schema_version": CACHE_SCHEMA_VERSION, "rules": out},
+                                      ensure_ascii=False, indent=1), encoding="utf-8")
             tmp.replace(self.path)
         except Exception as e:  # cache persistence is best effort
             log.warning("cache write failed: %s", e)
@@ -314,7 +322,25 @@ async def _compile_one(text, model, deadline):
 
 
 def _canon(x):
-    return json.dumps(x, sort_keys=True, ensure_ascii=False)
+    """Voting identity: group order/nesting never changes a pure condition's meaning.
+
+    Preserve every leaf so two candidates that read different facts do not agree.
+    """
+    def ordered(node):
+        if isinstance(node, list):
+            return [ordered(v) for v in node]
+        if not isinstance(node, dict):
+            return node
+        for kind in ("all", "any"):
+            if set(node) == {kind}:
+                children = []
+                for child in node[kind]:
+                    child = ordered(child)
+                    children.extend(child[kind] if isinstance(child, dict) and set(child) == {kind}
+                                    else [child])
+                return {kind: sorted(children, key=lambda c: json.dumps(c, sort_keys=True))}
+        return {k: ordered(v) for k, v in node.items()}
+    return json.dumps(ordered(x), sort_keys=True, ensure_ascii=False)
 
 
 def _parsed(text):
