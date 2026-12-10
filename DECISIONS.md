@@ -39,10 +39,12 @@ is available; passing Night 0 does not independently prove these assumptions.
 | B | One ordered processor task per night; requests only wait on a future. | Events of one night are applied one at a time in seq order, so balances can never race; nights stay fully isolated and run in parallel. |
 | C | Rule compiler = LLM + deterministic parser vote. Primary model `claude-opus-5-5`; if the parser agrees → done (1 call). If not, `claude-sonnet-5-5` is asked and the majority of the three wins. | The proxy key allows only **60 requests/minute**. This uses ~1 call per new rule text, is more accurate than one model alone (34/34 on our test set), and keeps working if the LLM is down. |
 | D | Global rate limiter (50 req/min, `NIGHTWATCH_RPM`), 20 s cool-down after a 429; on a 429 the parser result is used directly. | Never blow the provider limit during the 48 h evaluation. |
-| E | Compiled rules cached by exact text in memory and in `cache/compiled_rules.json`; Night 0 rules seeded in `app/seed_rules.json`. | Same text → same rule, instant, no API cost. |
-| F | LLM key read from `.env` (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`) or the host's environment variables. `.env` is git-ignored. | Secrets never go to GitHub. |
+| E | Compiled rules cached by exact text in memory and in versioned `cache/compiled_rules.json`; obsolete generated formats are ignored. Night 0 rules are seeded in `app/seed_rules.json`. | Same text → same rule, instant, no API cost; obsolete cached translations cannot mask fixed bugs. |
+| F | LLM key read from host environment variables, with `.env` providing defaults only. `.env` is git-ignored. | A stale local file cannot override deployment credentials/settings. Secrets never go to GitHub. |
 | G | Sessions are forgotten 6 h after their last event. | Bounded memory over 48 h. |
 | H | Any unexpected exception inside one event never kills the night; the night keeps going. | Reliability. |
+| I | Store every processed event and maintain indexes for all five feature keys regardless of current rules. Use binary searches for window boundaries. | Preserve rules-update history while avoiding full-night scans for every feature. |
+| J | Compare votes after canonicalizing commutative AND/OR children and same-kind nesting; preserve all leaves. | Equivalent translations agree without equating candidates that read different facts. |
 
 ## Things the user still has to do
 

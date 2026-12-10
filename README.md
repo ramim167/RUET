@@ -46,10 +46,10 @@ Keep one worker and one instance running until finalists are announced on
 **14 December 2026, 10:00 PM Bangladesh time (UTC+06:00)**. State is in memory:
 a process restart loses active nights. Disable automatic deployments before the
 submission deadline so later repository activity cannot replace the live service.
-Deploy compiler/parser updates with a fresh generated `cache/compiled_rules.json`
-before the deadline so older cached translations do not mask the fixes. Docker
-builds already exclude this generated cache; the official seed translations remain
-in `app/seed_rules.json`.
+Generated `cache/compiled_rules.json` entries are versioned: obsolete cache formats
+are ignored automatically so older translations cannot mask compiler fixes.
+Docker builds exclude this generated cache; official seed translations remain in
+`app/seed_rules.json`. Host environment variables take precedence over `.env` defaults.
 
 ## Submission checklist
 
@@ -96,9 +96,17 @@ POST /decide ──► validate (400 codes) ──► session lookup / UNKNOWN_S
 * `app/validation.py` — every 400 error of §8.4.
 * `app/engine.py` — sessions, ordering & gap timeout, idempotency, ledger, the §10.2 pipeline, verdicts.
 * `app/evaluator.py` — facts, all keyword-table features, strict operators (missing / type rules of §1.4).
+* `app/history.py` — complete per-night history indexed by account, customer, card,
+  device and payee, with binary searches for inclusive time windows. New rules can
+  immediately query events processed before their update.
 * `app/keywords.py` — the keyword table as data (feature = kind, event types, key, window, current-counts, filter).
 * `app/compiler.py` + `app/prompt.py` — English → rule: cache → LLM (Opus) voted against the deterministic parser, Sonnet breaks ties; rate limited; output validated against the language and the keyword table.
 * `app/parser.py` — deterministic parser of the desk's conventions (fallback and voter).
+
+Compiler voting compares equivalent AND/OR structures independently of child order
+and redundant group nesting. Quoted text remains data throughout parsing, including
+escaped quotes and outcome words. Nested groups, empty groups, typed lists and all
+published event fields have dedicated regression coverage.
 
 Design choices and every interpretation of the spec are listed in [DECISIONS.md](DECISIONS.md).
 
@@ -108,6 +116,7 @@ Design choices and every interpretation of the spec are listed in [DECISIONS.md]
 python -m tests.test_engine                                   # 60+ edge-case checks, no LLM needed
 python -m tests.test_features                                 # keyword features and strict operators
 python -m unittest tests.test_parser tests.test_regressions   # parser / HTTP regressions; no LLM calls
+python -m unittest discover -s tests -p "test_*.py"           # generated grammar, ledger, compiler and index checks
 python -m tests.replay tests/data/Night_Watch_Night_0.json    # official practice night (in-process)
 python -m tests.replay tests/data/Night_Watch_Night_0.json http://localhost:8000   # against a server
 python -m tests.eval_compiler parser all                      # parser on all 44 rule fixtures
@@ -124,3 +133,10 @@ update retains the previous complete ruleset; a failed start retains its supplie
 default and opening balances. A duplicate repeats the original response, including
 a 422. Missing-slot timers start when a later event first demonstrates the gap;
 processing another buffered event does not restart an already elapsed wait.
+
+The generated tests round-trip 300 spoken conditions through depth five, compare
+every indexed feature against a full-history scan, and check shuffled randomized
+nights against an independent ledger model. Compiler tests simulate provider
+rate limits, unavailable models, invalid output, cancellation, and cache upgrades
+without sending API requests. These checks supplement the official practice night;
+they do not predict the hidden grader's score.
