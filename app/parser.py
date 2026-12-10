@@ -187,6 +187,15 @@ AGE_WORDS = [(r"60 or more|60\+|over 60|60 and (?:over|above)|aged 60", "60+"),
              (r"46\s*(?:-|to)\s*59", "46-59"), (r"36\s*(?:-|to)\s*45", "36-45"),
              (r"26\s*(?:-|to)\s*35", "26-35"), (r"18\s*(?:-|to)\s*25", "18-25")]
 RAILS = ["NPSB", "BEFTN", "RTGS", "INTERNAL"]
+EVENT_TYPE_NAMES = {
+    'login': 'LOGIN', 'device change': 'DEVICE_CHANGE', 'sim swap': 'SIM_SWAP',
+    'password reset': 'PASSWORD_RESET', 'beneficiary add': 'BENEFICIARY_ADD',
+    'transfer': 'TRANSFER', 'mfs cash-out': 'MFS_CASHOUT', 'mfs cash out': 'MFS_CASHOUT',
+    'card payment': 'CARD_TXN', 'bill payment': 'BILL_PAY',
+    'salary credit': 'SALARY_CREDIT', 'incoming remittance': 'REMITTANCE_IN',
+    'analyst verdict': 'ANALYST_VERDICT', 'rules update': 'RULES_UPDATE',
+    'session start': 'SESSION_START', 'session end': 'SESSION_END',
+}
 
 
 def parse_value_list(s, vals):
@@ -229,6 +238,14 @@ def typed_value(s, vals):
 
 def parse_leaf(s, vals):
     low = s.lower()
+    # Only an explicit event-type statement adds an event.type condition.
+    type_match = re.fullmatch(
+        r"(?:(?:the|this) )?(?:event|event type|kind of event|type of event) "
+        r"(is not equal to|is something other than|is equal to|equals|is|was) "
+        r"(?:an? )?(.+)", low)
+    if type_match and type_match.group(2) in EVENT_TYPE_NAMES:
+        op = 'neq' if type_match.group(1) in ('is not equal to', 'is something other than') else 'eq'
+        return {'fact': 'event.type', 'op': op, 'value': EVENT_TYPE_NAMES[type_match.group(2)]}
     if re.search(r"\baged\b|\bage band\b", low):
         for pat, av in AGE_WORDS:
             if re.search(pat, low):
@@ -505,8 +522,8 @@ def identify_fact(subj, full_low, op, value):
         (r"beneficiary'?s? name", "event.beneficiary.name"),
         (r"beneficiary", "event.beneficiary.account_id"),
         (r"reset method|password was reset|method", "event.method"),
-        (r"card", "event.card_id"),
         (r"entry mode|how the card was used", "event.entry_mode"),
+        (r"card", "event.card_id"),
         (r"rail|sent by|sent over|sent via", "event.rail"),
         (r"old device", "event.old_device_id"),
         (r"new device", "event.new_device_id"),
@@ -518,6 +535,9 @@ def identify_fact(subj, full_low, op, value):
         (r"segment", "event.customer.segment"),
         (r"age band|age group", "event.customer.age_band"),
         (r"customer id|customer's id", "event.customer.id"),
+        (r"customer'?s? (?:own )?account(?: at (?:the|this) bank)?\s*$|"
+         r"own account(?: at (?:the|this) bank)?\s*$|source account\s*$|account of the customer\s*$",
+         "event.account_id"),
         (r"where .* made|place|city|district|location|geo", "event.geo"),
         (r"login (?:succeeded|worked|was successful)|whether the login", "event.success"),
         (r"verdict", "event.verdict"),
