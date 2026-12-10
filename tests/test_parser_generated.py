@@ -14,6 +14,8 @@ LEAVES = [
     ('the memo is missing or null', {'fact': 'event.memo', 'op': 'is_missing', 'value': None}),
     ('the memo contains any of these, ignoring case: "approve it", "bonus"',
      {'fact': 'event.memo', 'op': 'contains_any', 'value': ['approve it', 'bonus']}),
+    ('all of an empty list of conditions are met, which is always true', {'all': []}),
+    ('any one of an empty list of conditions are met, which is never true', {'any': []}),
 ]
 
 
@@ -89,6 +91,15 @@ class GeneratedGroupingTests(unittest.TestCase):
             with self.subTest(condition=condition):
                 rule = parse_rule('If '+condition+', hold it as mule activity and keep checking the rest.')
                 self.assertEqual(rule['when'], {'fact': fact, 'op': op, 'value': value})
+
+    def test_list_group_does_not_swallow_its_outer_sibling(self):
+        a, b, c = LEAVES[0], LEAVES[2], LEAVES[3]
+        text = f'both {a[0]} and any one of these: {b[0]}; {c[0]}'
+        rule = parse_rule('If '+text+', hold it as mule activity and keep checking the rest.')
+        self.assertEqual(rule['when'], {'all': [a[1], {'any': [b[1], c[1]]}]})
+        rule = parse_rule(f'If all of these are true: {a[0]}; {b[0]}, hold it '
+                          'as mule activity and keep checking the rest.')
+        self.assertEqual(rule['when'], {'all': [a[1], b[1]]})
 
 
 if __name__ == '__main__':

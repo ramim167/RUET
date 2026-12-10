@@ -154,20 +154,15 @@ def parse_cond(s, vals):
     low = s.lower()
     if not s:
         raise ParseError("empty condition")
-    # empty groups
-    if re.search(r"all of an empty list of conditions", low):
-        return {"all": []}
-    if re.search(r"any (?:one )?of an empty list of conditions", low):
-        return {"any": []}
     # not
     m = re.match(r"(?:it\s+is|it's)\s+not\s+the\s+case\s+that\s+(.*)$", s, re.I)
     if m:
         return {"not": parse_cond(m.group(1), vals)}
     # explicit list groups
-    m = re.match(r"(?:.*?\b)?(?:all of these|all of the following|(?:two|three|four|five|six|\d+) things(?: come together| hold| are true)?)\s*:\s*(.*)$", s, re.I)
+    m = re.match(r"(?:all of these(?: are true| are met| hold)?|all of the following|(?:two|three|four|five|six|\d+) things(?: come together| hold| are true)?)\s*:\s*(.*)$", s, re.I)
     if m:
         return {"all": [parse_cond(p, vals) for p in split_items(m.group(1))]}
-    m = re.match(r"(?:.*?\b)?(?:any one of these|any of these conditions|at least one of these|any one of the following)\s*:\s*(.*)$", s, re.I)
+    m = re.match(r"(?:any one of these|any of these conditions|at least one of these|any one of the following)\s*:\s*(.*)$", s, re.I)
     if m:
         return {"any": [parse_cond(p, vals) for p in split_items(m.group(1))]}
     # "A, B, and on top of both of those either C or D"
@@ -185,6 +180,12 @@ def parse_cond(s, vals):
     parts = split_top_and(s)
     if len(parts) > 1:
         return {"all": [parse_cond(p, vals) for p in parts]}
+    # Resolve constants only after their enclosing groups and negation. An
+    # empty child must never erase its siblings or a surrounding `not`.
+    if re.search(r"all of an empty list of conditions", low):
+        return {"all": []}
+    if re.search(r"any (?:one )?of an empty list of conditions", low):
+        return {"any": []}
     return parse_leaf(s, vals)
 
 
