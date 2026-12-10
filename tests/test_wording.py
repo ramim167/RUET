@@ -77,3 +77,17 @@ class WordingTests(unittest.TestCase):
             "the time elapsed since the customer switched devices is 5 minutes or less",
             "the customer switched to another device 5 minutes ago or less",
         ], "f.mins_since_device_change", "lte", 5)
+
+    def test_typographic_possessives_preserve_fields_and_literal_values(self):
+        self.check_wording([
+            'the merchant’s country is one of these: "BD", "US"',
+        ], "event.merchant.country", "in", ["BD", "US"])
+        self.check_wording([
+            'the payee’s name is "O’Connor"',
+        ], "event.counterparty.name", "eq", "O’Connor")
+
+    def test_typographic_stop_phrase_preserves_the_condition(self):
+        rule = parse_rule("If the amount is at least 5000, decline it as an account takeover "
+                          "and don’t check any further rules.")
+        self.assertTrue(rule["stop"])
+        self.assertEqual(rule["when"], {"fact": "event.amount", "op": "gte", "value": 5000})

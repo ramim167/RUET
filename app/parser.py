@@ -104,6 +104,7 @@ def protect(text):
         vals.append(value)
         return f" QSTR{len(vals) - 1} "
     t = re.sub(r'"((?:\\.|[^"\\])*)"|“([^”]*)”', rep, text)
+    t = t.replace("’", "'")
     t = OUTKIND_RE.sub(" OUTKINDS ", t)
     return t, vals
 
