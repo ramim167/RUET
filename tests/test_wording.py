@@ -94,6 +94,15 @@ class WordingTests(unittest.TestCase):
             "the customer switched to another device 5 minutes ago or less",
         ], "f.mins_since_device_change", "lte", 5)
 
+    def test_device_from_the_previous_change(self):
+        self.check_wording([
+            'the new device ID from the customer’s most recent earlier device change equals "D-2"',
+            'the device the customer last changed to is "D-2"',
+        ], "f.new_device", "eq", "D-2")
+        self.check_wording([
+            'the device used for this transfer is "D-2"',
+        ], "event.device_id", "eq", "D-2")
+
     def test_typographic_possessives_preserve_fields_and_literal_values(self):
         self.check_wording([
             'the merchant’s country is one of these: "BD", "US"',

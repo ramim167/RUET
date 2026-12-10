@@ -610,7 +610,10 @@ def identify_fact(subj, full_low, op, value):
         return "account.balance"
     if re.search(r"(?:latest|last|previous|most recent) password reset", lowall) and re.search(r"done by|method|was reset by|by way of|using", low):
         return "f.last_reset_method"
-    if re.search(r"new device of (?:the|their|that) (?:latest|last)|device .* (?:latest|last) device change", low):
+    if re.search(r"\bdevice\b", low) and (
+        re.search(RECENT, low) and DEVICE_CHANGE.search(low)
+        or re.search(r"device .* (?:last|most recently) (?:moved|changed|switched) to", low)
+    ) and not ELAPSED.search(low):
         return "f.new_device"
     if re.search(r'account (?:was )?opened|account age|age of the account|days since the account', low):
         return 'event.customer.account_age_days'
