@@ -11,13 +11,13 @@ import time
 from app import compiler, parser
 from tests.compiler_cases import CASES
 from tests.compiler_cases2 import CASES2
+from tests.compiler_cases3 import CASES3
 if len(sys.argv) > 2 and sys.argv[2] == "2":
     CASES = CASES2
 elif len(sys.argv) > 2 and sys.argv[2] == "3":
-    from tests.compiler_cases3 import CASES3
     CASES = CASES3
 elif len(sys.argv) > 2 and sys.argv[2] == "all":
-    CASES = CASES + CASES2
+    CASES = CASES + CASES2 + CASES3
 
 
 def _undef(x):
@@ -56,7 +56,8 @@ async def main(mode):
             print("   expected:", canon(exp))
             print("   got:     ", canon(got) if isinstance(got, dict) else got)
     print(f"\n{ok}/{len(CASES)} correct")
+    return len(CASES) - ok
 
 
 if __name__ == "__main__":
-    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "llm"))
+    sys.exit(1 if asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "llm")) else 0)
