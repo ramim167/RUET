@@ -71,6 +71,14 @@ class WordingTests(unittest.TestCase):
             'the customer’s age band is none of these: 60+, the number 60, "18-25"',
         ], "event.customer.age_band", "not_in", ["60+", 60, "18-25"])
 
+    def test_age_list_descriptions(self):
+        self.check_wording([
+            "the customer’s age bracket is one of these age brackets: 18-25 or 60+",
+        ], "event.customer.age_band", "in", ["18-25", "60+"])
+        self.check_wording([
+            "the customer’s age band is none of the following bands: 18-25 and 60+",
+        ], "event.customer.age_band", "not_in", ["18-25", "60+"])
+
     def test_elapsed_time_since_device_change(self):
         self.check_wording([
             "5 minutes or less have passed since the customer moved to a new device",

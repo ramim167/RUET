@@ -256,6 +256,7 @@ AGE_WORDS = [(r"60 or more|60\+|over 60|60 and (?:over|above)|aged 60", "60+"),
              (r"46\s*(?:-|to)\s*59", "46-59"), (r"36\s*(?:-|to)\s*45", "36-45"),
              (r"26\s*(?:-|to)\s*35", "26-35"), (r"18\s*(?:-|to)\s*25", "18-25")]
 AGE_BAND = r"(?:18-25|26-35|36-45|46-59|60\+)"
+AGE_FIELD = r"\bage (?:band|group|bracket)\b"
 RAILS = ["NPSB", "BEFTN", "RTGS", "INTERNAL"]
 EVENT_TYPE_NAMES = {
     'login': 'LOGIN', 'device change': 'DEVICE_CHANGE', 'sim swap': 'SIM_SWAP',
@@ -341,7 +342,7 @@ def parse_leaf(s, vals):
     if type_match and type_match.group(2) in EVENT_TYPE_NAMES:
         op = 'neq' if type_match.group(1) in ('is not equal to', 'is something other than') else 'eq'
         return {'fact': 'event.type', 'op': op, 'value': EVENT_TYPE_NAMES[type_match.group(2)]}
-    if re.search(r"\baged\b|\bage (?:band|group)\b", low) and not re.search(
+    if re.search(rf"\baged\b|{AGE_FIELD}", low) and not re.search(
             r'is not equal to|is something other than|is (?:one|none) of|is missing or null', low):
         for pat, av in AGE_WORDS:
             if re.search(pat, low):
@@ -367,7 +368,7 @@ def parse_leaf(s, vals):
         m = re.search(r"\b(?:is|are|was|were|came from|comes from|is from)\s+(none|one)\s+of\s+(.*)$", s, re.I)
         if m:
             op = "not_in" if m.group(1).lower() == "none" else "in"
-            rest = re.sub(r'^(?:these|the following)(?:\s+(?:values|countries|words|segments|rails|types|methods|categories))?\s*:?\s*',
+            rest = re.sub(r'^(?:these|the following)(?:\s+(?:values|countries|words|segments|rails|types|methods|categories|(?:age )?(?:bands|groups|brackets)))?\s*:?\s*',
                           '', m.group(2), flags=re.I)
             value = [] if re.search(r"empty list", rest, re.I) else parse_value_list(rest, vals)
             subj = s[:m.start()]
@@ -442,7 +443,7 @@ def plain_enum(low):
     for pat, f, v in ENUM_WORDS:
         if re.search(pat, low):
             return f, v
-    if re.search(r"\baged\b|\bage (?:band|group)\b", low):
+    if re.search(rf"\baged\b|{AGE_FIELD}", low):
         for pat, v in AGE_WORDS:
             if re.search(pat, low):
                 return "event.customer.age_band", v
@@ -654,7 +655,7 @@ def identify_fact(subj, full_low, op, value):
         (r"average monthly", "event.customer.avg_monthly_out"),
         (r"home (?:place|city|district)|usual (?:city|place)", "event.customer.home_geo"),
         (r"segment", "event.customer.segment"),
-        (r"age band|age group", "event.customer.age_band"),
+        (AGE_FIELD, "event.customer.age_band"),
         (r"customer'?s? (?:id|identifier)|customer identifier", "event.customer.id"),
         (r"customer'?s? (?:own )?account(?: at (?:the|this) bank)?\s*$|"
          r"own account(?: at (?:the|this) bank)?\s*$|source account\s*$|account of the customer\s*$",
