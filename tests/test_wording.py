@@ -48,3 +48,14 @@ class WordingTests(unittest.TestCase):
         rule = parse_rule("If the same account's number of transfers in the preceding 13 minutes "
                           "is at least 2, hold it as mule activity and keep checking the rest.")
         self.assertTrue(rule["when"]["fact"].startswith("undefined."))
+
+    def test_successful_sign_in_history(self):
+        self.check_wording([
+            "the customer last signed in successfully 10 minutes ago or less",
+            "the customer had a successful sign-in 10 minutes ago or less",
+        ], "f.mins_since_login", "lte", 10)
+
+    def test_most_recent_successful_sign_in_can_use_a_minimum(self):
+        self.check_wording([
+            "the number of full minutes since the customer last signed in successfully is at least 2",
+        ], "f.mins_since_login", "gte", 2)

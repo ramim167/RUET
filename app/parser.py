@@ -455,7 +455,7 @@ def _kinds(low):
         k.add("CARD_TXN")
     if re.search(r"bill payments?|bills? paid|paid \d* ?bills?", low) and "outgoing" not in low:
         k.add("BILL_PAY")
-    if re.search(r"log ?ins?\b|logged in|log in", low):
+    if re.search(r"\b(?:log ?ins?|logged in|log in|sign[- ]ins?|signed in|sign in)\b", low):
         k.add("LOGIN")
     return k
 
