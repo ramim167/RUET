@@ -130,7 +130,7 @@ def parse_cond(s, vals):
         right = parse_cond(m.group(2), vals)
         items = left["all"] if "all" in left else [left]
         return {"all": items + [right]}
-    m = re.match(r"either\s+(.*?)\s*,?\s+or\s+(?!more\b|less\b|fewer\b)(.*)$", s, re.I)
+    m = re.match(r"either\s+(.*?)\s*,?\s+or\s+(?!more\b|less\b|fewer\b|null\b)(.*)$", s, re.I)
     if m and not re.search(r"\b(?:both|either)\b", m.group(1), re.I):
         return {"any": [parse_cond(m.group(1), vals), parse_cond(m.group(2), vals)]}
     m = re.match(r"both\s+(.*?)\s*,?\s+and\s+(.*)$", s, re.I)
@@ -251,7 +251,7 @@ def parse_leaf(s, vals):
         elif re.search(r"contains any of an empty list", low):
             op, value, subj = "contains_any", [], s[:low.find("contains any")]
     if op is None:
-        m = re.search(r"\bis\s+(none|one)\s+of\s+(?:these|the following)?\s*:?\s*(.*)$", s, re.I)
+        m = re.search(r"\b(?:is|are|was|were|came from|comes from|is from)\s+(none|one)\s+of\s+(?:these|the following)?(?:\s+[a-z]+)?\s*:?\s*(.*)$", s, re.I)
         if m:
             op = "not_in" if m.group(1).lower() == "none" else "in"
             rest = m.group(2)
@@ -464,9 +464,12 @@ def identify_fact(subj, full_low, op, value):
         return "counterparty.first_seen_days"
     if re.search(r"percent|percentage|% of", lowall) and re.search(r"average monthly", lowall):
         return "txn.amount_pct_of_monthly_avg"
+    if re.search(r"customer'?s? home (?:place|city|district)|their home (?:place|city|district)|usual (?:city|place)", low) \
+            and op in ("eq", "neq", "in", "not_in", "contains_any", "is_missing") and not isinstance(value, bool):
+        return "event.customer.home_geo"
     if re.search(r"\bhome\b", lowall) and re.search(r"place|city|district|geo|where", lowall) and not re.search(r"is QSTR|one of", low):
         if op is None:
-            neg = bool(re.search(r"not (?:at|in|from) (?:the customer's |their )?home|away from home|outside", lowall))
+            neg = bool(re.search(r"\bnot\b|n't\b|away from home|outside|is false", lowall))
             return {"fact": "txn.geo_is_home", "op": "eq", "value": not neg}
         return "txn.geo_is_home"
     if re.search(r"\bhour\b|o'clock", lowall):
@@ -518,6 +521,7 @@ def identify_fact(subj, full_low, op, value):
         (r"where .* made|place|city|district|location|geo", "event.geo"),
         (r"login (?:succeeded|worked|was successful)|whether the login", "event.success"),
         (r"verdict", "event.verdict"),
+        (r"remittance(?!'?s? amount| amount)", "event.source_country"),
         (r"amount|taka", "event.amount"),
         (r"event type|kind of event|type of event", "event.type"),
     ]

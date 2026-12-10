@@ -13,6 +13,9 @@ from tests.compiler_cases import CASES
 from tests.compiler_cases2 import CASES2
 if len(sys.argv) > 2 and sys.argv[2] == "2":
     CASES = CASES2
+elif len(sys.argv) > 2 and sys.argv[2] == "3":
+    from tests.compiler_cases3 import CASES3
+    CASES = CASES3
 elif len(sys.argv) > 2 and sys.argv[2] == "all":
     CASES = CASES + CASES2
 
