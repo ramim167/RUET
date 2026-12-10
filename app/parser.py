@@ -580,7 +580,7 @@ def identify_fact(subj, full_low, op, value):
         return "txn.geo_is_home"
     if re.search(r"\bhour\b|o'clock", lowall):
         return "txn.hour"
-    if re.search(r"(?:available )?balance|could still spend", lowall):
+    if re.search(r"\bbalance\b|could still spend|\b(?:available|spendable) funds\b|funds (?:still )?available", low):
         return "account.balance"
     if re.search(r"(?:latest|last|previous|most recent) password reset", lowall) and re.search(r"done by|method|was reset by|by way of|using", low):
         return "f.last_reset_method"

@@ -28,3 +28,10 @@ class WordingTests(unittest.TestCase):
         self.check_wording([
             'the memo of this transfer is "previous transfer"',
         ], "event.memo", "eq", "previous transfer")
+
+    def test_available_funds_are_the_pre_event_balance(self):
+        self.check_wording([
+            "the account's available funds just before this event are less than 20000",
+            "the funds still available to the customer are less than 20000",
+            "the customer's spendable funds are less than 20000",
+        ], "account.balance", "lt", 20000)
