@@ -55,7 +55,8 @@ class LedgerModelTests(unittest.IsolatedAsyncioTestCase):
                             balance[acct] += amount
                             answer.update(decision='APPROVE', balance_after=balance[acct])
                         else:
-                            dst = rng.choice(['A-1', 'A-2', 'X-9'])
+                            other_account = "A-2" if acct == "A-1" else "A-1"
+                            dst = rng.choice([other_account, "X-9"])
                             event = dict(common, type='TRANSFER', customer=customer, account_id=acct,
                                          amount=amount, rail='INTERNAL' if dst.startswith('A-') else 'NPSB',
                                          device_id='D', geo='Dhaka', counterparty={

@@ -245,13 +245,13 @@ def _type_fields(ev, t):
         _customer(ev)
     elif t == "TRANSFER":
         _customer(ev)
-        _str(ev, "account_id")
+        source = _str(ev, "account_id")
         _amount(ev)
-        _enum(ev, "rail", RAILS)
+        rail = _enum(ev, "rail", RAILS)
         _str(ev, "device_id")
         _str(ev, "geo")
         cp = _obj(ev, "counterparty")
-        _str(cp, "account_id")
+        destination = _str(cp, "account_id")
         _str(cp, "bank")
         _str(cp, "name")
         if "first_seen" not in cp:
@@ -265,6 +265,8 @@ def _type_fields(ev, t):
             except ValueError:
                 raise Invalid("INVALID_FIELD")
         _memo(ev)
+        if rail == "INTERNAL" and destination == source:
+            raise Invalid("INVALID_FIELD")
 
 
 def validate_event(ev):

@@ -63,6 +63,14 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body['balance_after'], 49000)
 
+    async def test_internal_transfer_requires_another_account(self):
+        n = Night(self.client, ruleset())
+        await n.post(n.start_event())
+        self.assertEqual(await n.post(n.transfer(2, 1, 1000, rail="INTERNAL", payee="A-1")),
+                         (400, {"error": "INVALID_FIELD"}))
+        status, body = await n.post(n.transfer(2, 1, 1000, rail="INTERNAL", payee="A-2"))
+        self.assertEqual((status, body["balance_after"]), (200, 99000))
+
     async def test_sparse_sequence_numbers_do_not_allocate_missing_slots(self):
         n = Night(self.client, ruleset(), gap=10)
         await n.post(n.start_event())
