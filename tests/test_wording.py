@@ -91,3 +91,23 @@ class WordingTests(unittest.TestCase):
                           "and don’t check any further rules.")
         self.assertTrue(rule["stop"])
         self.assertEqual(rule["when"], {"fact": "event.amount", "op": "gte", "value": 5000})
+
+    def test_feature_comparison_is_not_a_filter_on_individual_events(self):
+        self.check_wording([
+            "the number of card payments on the same card in the 10 minutes before this one is 100 or less",
+        ], "f.card_count_10m", "lte", 100)
+        self.check_wording([
+            "the largest card payment on the same card in the 30 minutes before this one is at least 10000",
+        ], "f.card_max_30m", "gte", 10000)
+
+    def test_fixed_event_amount_filter_does_not_steal_the_outer_operator(self):
+        self.check_wording([
+            "the number of card payments of 100 Taka or less on the same card in the previous 10 minutes is at least 2",
+            "the number of card payments with an amount of at most 100 on the same card in the preceding 10 minutes is 2 or more",
+        ], "f.small_card_10m", "gte", 2)
+
+    def test_undefined_amount_filter_does_not_use_an_unfiltered_count(self):
+        rule = parse_rule("If the number of card payments of at least 137 Taka on the same card "
+                          "in the preceding 10 minutes is at least 2, hold it as mule activity "
+                          "and keep checking the rest.")
+        self.assertTrue(rule["when"]["fact"].startswith("undefined."))

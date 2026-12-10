@@ -24,6 +24,12 @@ ELAPSED = re.compile(r"\b(?:minutes? (?:since|ago|have passed|has passed|had pas
 DEVICE_CHANGE = re.compile(r"\b(?:device changes?|changed (?:their |the )?devices?|"
                            r"switched (?:their |the )?devices?|switched to (?:a )?(?:new|another) device|"
                            r"moved (?:the account )?to (?:a )?(?:new|another) device|moved the account)\b")
+EVENT_AMOUNT_FILTER = re.compile(
+    r"\b(?:(?:whose|with)\s+(?:an?\s+)?amounts?\s+(?:is\s+|of\s+)?|"
+    r"(?:transfers?|cash-?outs?|card payments?)\s+of\s+)"
+    r"(?:(at least|at most|no more than|more than|less than)\s+(-?\d+)|"
+    r"(-?\d+)\s*(?:Taka\s+)?or\s+(more|less))", re.I
+)
 
 
 class ParseError(Exception):
@@ -375,11 +381,7 @@ def parse_leaf(s, vals):
     if op is None:
         # A feature's fixed filter is not the comparison of its resulting value.
         # Keep offsets stable so the subject still refers to the original text.
-        scan = re.sub(
-            r'\b(?:whose|with)\s+(?:event\.)?amounts?\s+(?:is\s+)?'
-            r'(?:(?:at least|at most|no more than|more than|less than)\s+-?\d+|'
-            r'-?\d+\s*(?:Taka\s+)?or\s+(?:more|less))',
-            lambda m: ' ' * len(m.group()), s, flags=re.I)
+        scan = EVENT_AMOUNT_FILTER.sub(lambda m: ' ' * len(m.group()), s)
         for pat, o in ((NUM + r"\s*(?:taka\s+|minutes?\s+|days?\s+|times\s+|percent\s+)?(?:ago\s+)?or\s+more", "gte"),
                        (r"at\s+least\s+" + NUM, "gte"),
                        (NUM + r"\s*(?:taka\s+|minutes?\s+|days?\s+|times\s+|percent\s+)?(?:ago\s+)?or\s+(?:less|fewer)", "lte"),
@@ -528,10 +530,16 @@ def identify_feature(low):
             kinds = {"LOGIN"} if kind != "sum" else kinds | {"LOGIN"}
         elif re.search(r"successful|succeeded|logged in successfully", low):
             filt = "true"
-    if re.search(r"(?:at least|or more).*10000|10000 (?:taka )?or more", low):
-        filt = "big"
-    if re.search(r"100 (?:taka )?or less|at most 100|no more than 100", low):
-        filt = "small"
+    amount_filter = EVENT_AMOUNT_FILTER.search(low)
+    if amount_filter:
+        prefix, prefix_value, suffix_value, suffix = amount_filter.groups()
+        bound = int(prefix_value or suffix_value)
+        if bound == 10000 and (prefix == "at least" or suffix == "more"):
+            filt = "big"
+        elif bound == 100 and (prefix in ("at most", "no more than") or suffix == "less"):
+            filt = "small"
+        else:
+            return None
     if re.search(r"never paid before|new payees?|payees? .* never", low):
         filt = "new"
     key = _key(low, kinds)
