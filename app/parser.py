@@ -5,6 +5,7 @@ conventions: fixed outcome words, fixed boundary words, quoted open values,
 explicit grouping words, and features described by what/which/key/window.
 Returns a compiled rule dict, or None if any part cannot be understood.
 """
+import json
 import re
 
 from .keywords import FEATURES, OUT
@@ -80,9 +81,16 @@ def protect(text):
     vals = []
 
     def rep(m):
-        vals.append(m.group(1))
+        if m.group(1) is not None:
+            try:
+                value = json.loads(m.group(0))
+            except ValueError:
+                value = m.group(1)
+        else:
+            value = m.group(2)
+        vals.append(value)
         return f" QSTR{len(vals) - 1} "
-    t = re.sub(r"[\"“”]([^\"“”]*)[\"“”]", rep, text)
+    t = re.sub(r'"((?:\\.|[^"\\])*)"|“([^”]*)”', rep, text)
     t = OUTKIND_RE.sub(" OUTKINDS ", t)
     return t, vals
 
@@ -94,12 +102,51 @@ def clean(s):
     return s.strip(" ,.;:")
 
 
+VALUE_START = (r'(?:QSTR\d+|the\s+(?:number|string)|true|false|null|-?\d+|'
+               r'elderly|students?|salaried|business customers?|expat famil\w*|general customers?|'
+               r'NPSB|BEFTN|RTGS|INTERNAL|ONLINE|POS|FRAUD|LEGIT|aged\s+\d+)\b')
+
+
 # ---------------------------------------------------------------- grouping
 
 def split_list(s):
     """Split 'A, B, and C' / 'A; B; C' / 'A, B or C' at top level."""
     parts = re.split(r"\s*;\s*|\s*,\s*(?:and|or)\s+|\s*,\s*|\s+(?:and|or)\s+(?=(?:the|it|its|this|their|his|her|a|an|whether|either|both|it's)\b)", s)
     return [clean(p) for p in parts if clean(p)]
+
+
+def split_pair(s):
+    """Find the outer separator of nested prefix 'both/either' groups.
+
+    Each prefix owns exactly two operands. An inner group is complete after its
+    second operand, so its parent's next separator must not be swallowed.
+    """
+    stack = []
+    for token in re.finditer(r'\b(both|either|and|or)\b', s, re.I):
+        word = token.group().lower()
+        tail = s[token.end():].lstrip().lower()
+        if word == 'or' and re.match(r'(?:more|less|fewer|null)\b', tail):
+            continue
+        if word == 'or' and re.search(r'\btransfers?\s*$', s[:token.start()], re.I) \
+                and re.match(r'(?:logins?|mfs cash-outs?|card payments?|bill payments?)\b', tail):
+            continue
+        if word in ('and', 'or') and re.match(r'(?:QSTR\d+|true|false|-?\d+)\b',
+                                             s[token.end():].lstrip()):
+            # Connectors between list values belong to the leaf, not the group.
+            continue
+        if word in ('both', 'either'):
+            if word == 'both' and re.match(r'(?:ends|sides)\b', tail):
+                continue
+            stack.append(['and' if word == 'both' else 'or', False])
+            continue
+        while stack and stack[-1][1]:
+            stack.pop()
+        if stack and word == stack[-1][0]:
+            if len(stack) == 1:
+                prefix_end = re.match(r'(?:both|either)\s+', s, re.I).end()
+                return s[prefix_end:token.start()], s[token.end():]
+            stack[-1][1] = True
+    raise ParseError('unclosed both/either group')
 
 
 def parse_cond(s, vals):
@@ -130,12 +177,10 @@ def parse_cond(s, vals):
         right = parse_cond(m.group(2), vals)
         items = left["all"] if "all" in left else [left]
         return {"all": items + [right]}
-    m = re.match(r"either\s+(.*?)\s*,?\s+or\s+(?!more\b|less\b|fewer\b|null\b)(.*)$", s, re.I)
-    if m and not re.search(r"\b(?:both|either)\b", m.group(1), re.I):
-        return {"any": [parse_cond(m.group(1), vals), parse_cond(m.group(2), vals)]}
-    m = re.match(r"both\s+(.*?)\s*,?\s+and\s+(.*)$", s, re.I)
-    if m and not re.search(r"\b(?:both|either)\b", m.group(1), re.I):
-        return {"all": [parse_cond(m.group(1), vals), parse_cond(m.group(2), vals)]}
+    if re.match(r'(?:both|either)\s+', s, re.I):
+        left, right = split_pair(s)
+        kind = 'all' if low.startswith('both ') else 'any'
+        return {kind: [parse_cond(left, vals), parse_cond(right, vals)]}
     # top-level conjunction "A, and B, and either C or D"
     parts = split_top_and(s)
     if len(parts) > 1:
@@ -144,17 +189,20 @@ def parse_cond(s, vals):
 
 
 def split_items(s):
-    parts = re.split(r"\s*;\s*|\s*,\s*(?:and|or)\s+|\s*,\s+(?=(?:the|it|its|this|their|a|an|whether|either|both|it's|they|he|she)\b)", s)
+    parts = re.split(r"\s*;\s*|\s*,\s*(?:and|or)\s+(?!" + VALUE_START + r")|\s*,\s+(?!the\s+(?:number|string)\b)(?=(?:the|it|its|this|their|a|an|whether|either|both|it's|they|he|she)\b)", s)
     return [clean(p) for p in parts if clean(p)]
 
 
 def split_top_and(s):
     """Split on ' and ' / ', and ' outside either/both constructs."""
-    tokens = re.split(r"(\s*,\s*and\s+|\s+and\s+|\s*,\s+(?=(?:either|both|it's|it is|the|their|this)\b))", s)
+    tokens = re.split(r"(\s*,\s*and\s+|\s+and\s+|\s*,\s+(?!the\s+(?:number|string)\b)(?=(?:either|both|it's|it is|the|their|this)\b))", s)
     parts, cur, depth = [], "", 0
     for i, tok in enumerate(tokens):
         if i % 2 == 1:
             # separator
+            if i+1 < len(tokens) and re.match(VALUE_START, tokens[i+1].lstrip(), re.I):
+                cur += tok
+                continue
             if depth == 0 and cur.strip():
                 parts.append(cur)
                 cur = ""
@@ -200,15 +248,27 @@ EVENT_TYPE_NAMES = {
 
 def parse_value_list(s, vals):
     items = []
-    for m in re.finditer(r"QSTR(\d+)|(-?\d+)|\b(true|false|null)\b|\b([A-Z][A-Z0-9_+-]{1,})\b", s):
-        if m.group(1) is not None:
-            items.append(vals[int(m.group(1))])
-        elif m.group(2) is not None:
-            items.append(int(m.group(2)))
-        elif m.group(3) is not None:
-            items.append({"true": True, "false": False, "null": None}[m.group(3)])
-        elif m.group(4) and m.group(4) not in ("OUTKINDS",):
-            items.append(m.group(4))
+    for item in re.split(r'\s*,\s*|\s+(?:and|or)\s+(?!more\b|less\b|fewer\b)', s):
+        item = clean(item)
+        if not item:
+            continue
+        item = re.sub(r'\s+(?:Taka|minutes|days)$', '', item, flags=re.I)
+        if re.fullmatch(r'(?:the\s+(?:number|string)\s+)?(?:QSTR\d+|-?\d+|true|false|null)', item):
+            items.append(typed_value(item, vals))
+        elif re.fullmatch(r'[A-Z][A-Z0-9_+-]+', item):
+            items.append(item)
+        else:
+            low = re.sub(r'^an?\s+', '', item.lower())
+            if low in EVENT_TYPE_NAMES:
+                items.append(EVENT_TYPE_NAMES[low])
+                continue
+            fact, value = plain_enum(low)
+            if fact is not None:
+                items.append(value)
+            elif low in ('fraud', 'legit'):
+                items.append(low.upper())
+            else:
+                raise ParseError(f'unknown list value {item!r}')
     return items
 
 
@@ -268,10 +328,11 @@ def parse_leaf(s, vals):
         elif re.search(r"contains any of an empty list", low):
             op, value, subj = "contains_any", [], s[:low.find("contains any")]
     if op is None:
-        m = re.search(r"\b(?:is|are|was|were|came from|comes from|is from)\s+(none|one)\s+of\s+(?:these|the following)?(?:\s+[a-z]+)?\s*:?\s*(.*)$", s, re.I)
+        m = re.search(r"\b(?:is|are|was|were|came from|comes from|is from)\s+(none|one)\s+of\s+(.*)$", s, re.I)
         if m:
             op = "not_in" if m.group(1).lower() == "none" else "in"
-            rest = m.group(2)
+            rest = re.sub(r'^(?:these|the following)(?:\s+(?:values|countries|words|segments|rails|types|methods|categories))?\s*:?\s*',
+                          '', m.group(2), flags=re.I)
             value = [] if re.search(r"empty list", rest, re.I) else parse_value_list(rest, vals)
             subj = s[:m.start()]
         elif re.search(r"\bis\s+(?:none|one)\s+of\s+an\s+empty\s+list", low):
@@ -517,6 +578,7 @@ def identify_fact(subj, full_low, op, value):
         (r"agent", "event.agent_id"),
         (r"payee'?s? bank|bank of the payee", "event.counterparty.bank"),
         (r"payee'?s? name|name of the payee", "event.counterparty.name"),
+        (r"date .* first paid|first paid .* date|first seen date", "event.counterparty.first_seen"),
         (r"payee'?s? account|account of the payee|payee account", "event.counterparty.account_id"),
         (r"beneficiary'?s? bank", "event.beneficiary.bank"),
         (r"beneficiary'?s? name", "event.beneficiary.name"),
@@ -540,6 +602,7 @@ def identify_fact(subj, full_low, op, value):
          "event.account_id"),
         (r"where .* made|place|city|district|location|geo", "event.geo"),
         (r"login (?:succeeded|worked|was successful)|whether the login", "event.success"),
+        (r"ref(?:erenced)?_?seq|sequence number|seq of|earlier event.*(?:number|reference)", "event.ref_seq"),
         (r"verdict", "event.verdict"),
         (r"remittance(?!'?s? amount| amount)", "event.source_country"),
         (r"amount|taka", "event.amount"),
