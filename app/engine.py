@@ -74,6 +74,7 @@ class Session:
         # A failed SESSION_START still creates a night with its supplied default.
         self.ruleset = {"version": cfg["rules"]["version"],
                         "default": dict(cfg["rules"]["default"]), "rules": []}
+        self.ruleset_tasks = []    # pending compiles of SESSION_START / RULES_UPDATE, in seq order
         self.current = None        # Pending being processed right now
         self.wake = asyncio.Event()
         self.last_activity = time.monotonic()
@@ -233,7 +234,10 @@ class Engine:
             if typ in ("SESSION_START", "RULES_UPDATE"):
                 rs = ev["config"]["rules"] if typ == "SESSION_START" else ev["rules"]
                 task = ev.pop("_compile", None) or asyncio.ensure_future(compile_ruleset(rs))
-                resp = await self._install_ruleset(sess, task)
+                # The expected answer is always the plain ACK (Rule Language §1.8):
+                # answer at once, the next money event waits for the compilation.
+                sess.ruleset_tasks.append(task)
+                resp = (200, ack())
             else:
                 if typ == "ANALYST_VERDICT":
                     self._verdict(sess, ev)
@@ -252,16 +256,24 @@ class Engine:
                      "explanation": f"Money coming in ({ev['type']}) is always credited: "
                                     f"+{ev['amount']} Taka, available balance now {bal}."}
 
-    async def _install_ruleset(self, sess, task):
-        try:
-            rs, ok = await task
-        except Exception:
-            log.exception("ruleset compile crashed")
-            return err(422, "COMPILATION_FAILED")
-        if not ok:
-            return err(422, "COMPILATION_FAILED")
-        sess.ruleset = rs
-        return 200, ack()
+    async def _settle_ruleset(self, sess):
+        """Install the ruleset whose compilation is pending (if any).
+
+        Every enabled rule that compiled is used.  If none of a RULES_UPDATE's
+        rules could be compiled, the previous ruleset stays in force (§1.8).
+        """
+        while sess.ruleset_tasks:
+            task = sess.ruleset_tasks.pop(0)
+            try:
+                rs, ok = await task
+            except Exception:
+                log.exception("ruleset compile crashed; previous ruleset stays in force")
+                continue
+            if not ok:
+                log.error("ruleset %s: %s rule(s) could not be compiled", rs.get("version"), rs.get("failed"))
+                if not rs["rules"] and rs.get("failed") and sess.ruleset.get("_installed"):
+                    continue  # nothing usable: the previous ruleset stays in force
+            sess.ruleset = dict(rs, _installed=True)
 
     async def _money_out(self, sess, ev, t):
         acct, amt, seq = ev["account_id"], ev["amount"], ev["seq"]
@@ -277,6 +289,7 @@ class Engine:
                          "actions": [], "balance_after": avail, "facts": {},
                          "explanation": f"Available balance {avail} is lower than the amount {amt}."}
         # step 4: rule engine
+        await self._settle_ruleset(sess)
         rs = sess.ruleset
         ctx = FactContext(ev, t, sess.history, sess)
         matched = []

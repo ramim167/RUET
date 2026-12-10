@@ -86,6 +86,30 @@ class CompilerReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(os.environ['NIGHTWATCH_MODEL'], 'host-model')
                 self.assertEqual(os.environ['LOCAL_ONLY'], 'yes')
 
+    def test_llm_credentials_never_mix_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, '.env').write_text(
+                'NIGHTWATCH_LLM_BASE_URL=https://proxy.example\nNIGHTWATCH_LLM_TOKEN=tok-from-dotenv\n', encoding='utf-8')
+            shell = {'ANTHROPIC_BASE_URL': 'https://api.anthropic.com', 'ANTHROPIC_API_KEY': 'wrong-key'}
+            with patch('app.compiler.ROOT', Path(directory)), patch.dict(os.environ, shell, clear=True):
+                compiler.load_env_file()
+                s = compiler._settings()
+                self.assertEqual((s['base'], s['token']), ('https://proxy.example', 'tok-from-dotenv'))
+            # legacy ANTHROPIC_* names inside .env still beat the shell's ANTHROPIC_*
+            Path(directory, '.env').write_text(
+                'ANTHROPIC_BASE_URL=https://proxy.example\nANTHROPIC_AUTH_TOKEN=legacy\n', encoding='utf-8')
+            with patch('app.compiler.ROOT', Path(directory)), patch.dict(os.environ, shell, clear=True):
+                compiler.load_env_file()
+                s = compiler._settings()
+                self.assertEqual((s['base'], s['token']), ('https://proxy.example', 'legacy'))
+            # host variables win over .env
+            with patch('app.compiler.ROOT', Path(directory)), patch.dict(os.environ, dict(
+                    shell, NIGHTWATCH_LLM_BASE_URL='https://host.example', NIGHTWATCH_LLM_TOKEN='host'), clear=True):
+                compiler.load_env_file()
+                s = compiler._settings()
+                self.assertEqual((s['base'], s['token']), ('https://host.example', 'host'))
+        compiler.load_env_file()
+
     def test_cache_ignores_legacy_translations_and_persists_new_schema(self):
         text = 'cache fixture'
         compiled = rule({'all': []})

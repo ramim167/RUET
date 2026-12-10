@@ -242,37 +242,55 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         return {'when': {'all': []}, 'then': {'decision': 'APPROVE', 'reason': 'NONE',
                                              'freeze': False}, 'stop': False}
 
-    async def test_failed_start_keeps_config_default_and_repeats_422(self):
+    async def test_partial_start_acks_and_keeps_compiled_rules(self):
+        # 422 is never the expected answer: ACK and run every rule that compiled.
         n = Night(self.client, self.partial_rules())
         start = n.start_event()
         with patch('app.compiler.compile_rule', side_effect=self.partial_compile):
-            self.assertEqual(await n.post(start), (422, {'error': 'COMPILATION_FAILED'}))
-        self.assertEqual(await n.post(start), (422, {'error': 'COMPILATION_FAILED'}))
-        status, body = await n.post(n.transfer(2, 1, 1000))
+            ack = await n.post(start)
+            self.assertEqual(ack[0], 200)
+            self.assertEqual(ack[1]['decision'], 'ACK')
+            self.assertEqual(await n.post(start), ack)
+            status, body = await n.post(n.transfer(2, 1, 1000))
         self.assertEqual(status, 200)
-        self.assertEqual(body['decision'], 'DECLINE')
-        self.assertEqual(body['reason_codes'], ['MULE_ACTIVITY'])
-        self.assertEqual(body['matched_rules'], [])
-        self.assertEqual(body['balance_after'], 100000)
+        self.assertEqual(body['decision'], 'APPROVE')
+        self.assertEqual(body['matched_rules'], ['P'])
+        self.assertEqual(body['balance_after'], 99000)
 
-    async def test_failed_update_is_atomic_and_can_be_followed_by_success(self):
+    async def test_failed_start_with_nothing_compiled_uses_config_default(self):
+        async def nothing(text, budget):
+            return None
+        n = Night(self.client, self.partial_rules())
+        with patch('app.compiler.compile_rule', side_effect=nothing):
+            self.assertEqual((await n.post(n.start_event()))[1]['decision'], 'ACK')
+            status, body = await n.post(n.transfer(2, 1, 1000))
+        self.assertEqual((body['decision'], body['reason_codes'], body['matched_rules'], body['balance_after']),
+                         ('DECLINE', ['MULE_ACTIVITY'], [], 100000))
+
+    async def test_update_with_nothing_compiled_keeps_previous_ruleset(self):
+        async def nothing(text, budget):
+            return None
         n = Night(self.client, ruleset('T-HOLD-BIG'))
         await n.post(n.start_event())
         update = n.ev(2, 'RULES_UPDATE', 1, rules=self.partial_rules())
-        with patch('app.compiler.compile_rule', side_effect=self.partial_compile):
-            self.assertEqual(await n.post(update), (422, {'error': 'COMPILATION_FAILED'}))
-        status, body = await n.post(n.transfer(3, 2, 30000))
-        self.assertEqual(status, 200)
-        self.assertEqual(body['decision'], 'HOLD')
-        self.assertEqual(body['matched_rules'], ['T-HOLD-BIG'])
-        self.assertEqual(body['balance_after'], 70000)
-        self.assertEqual((await n.post(n.ev(4, 'RULES_UPDATE', 3, rules=ruleset())))[0], 200)
-        self.assertEqual((await n.post(n.transfer(5, 4, 1000)))[1]['decision'], 'APPROVE')
-        self.assertEqual(await n.post(update), (422, {'error': 'COMPILATION_FAILED'}))
+        with patch('app.compiler.compile_rule', side_effect=nothing):
+            self.assertEqual((await n.post(update))[1]['decision'], 'ACK')
+            status, body = await n.post(n.transfer(3, 2, 30000))
+        self.assertEqual((body['decision'], body['matched_rules'], body['balance_after']),
+                         ('HOLD', ['T-HOLD-BIG'], 70000))
+        self.assertEqual((await n.post(update))[1]['decision'], 'ACK')
         changed = dict(update, rules=dict(update['rules'], version='CHANGED'))
         self.assertEqual(await n.post(changed), (409, {'error': 'PAYLOAD_MISMATCH'}))
 
-    async def test_start_and_its_duplicates_wait_for_compilation(self):
+    async def test_partial_update_replaces_ruleset_with_compiled_rules(self):
+        n = Night(self.client, ruleset('T-HOLD-BIG'))
+        await n.post(n.start_event())
+        with patch('app.compiler.compile_rule', side_effect=self.partial_compile):
+            await n.post(n.ev(2, 'RULES_UPDATE', 1, rules=self.partial_rules()))
+            status, body = await n.post(n.transfer(3, 2, 30000))
+        self.assertEqual((body['decision'], body['matched_rules']), ('APPROVE', ['P']))
+
+    async def test_ack_does_not_wait_but_money_event_waits_for_compilation(self):
         n = Night(self.client, ruleset())
         entered, release = asyncio.Event(), asyncio.Event()
 
@@ -282,25 +300,36 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
             return {'version': rs['version'], 'default': rs['default'], 'rules': []}, True
 
         with patch('app.engine.compile_ruleset', side_effect=slow_compile):
-            first = asyncio.create_task(n.post(n.start_event()))
-            await asyncio.wait_for(entered.wait(), 1)
-            duplicate = asyncio.create_task(n.post(n.start_event()))
-            await asyncio.sleep(0.02)
-            self.assertFalse(first.done(), 'ACK sent before compilation finished')
-            self.assertFalse(duplicate.done())
+            first = await asyncio.wait_for(n.post(n.start_event()), 1)
+            self.assertEqual(first[1]['decision'], 'ACK')
+            self.assertEqual(await asyncio.wait_for(n.post(n.start_event()), 1), first)
+            money = asyncio.create_task(n.post(n.transfer(2, 1, 10)))
+            await asyncio.sleep(0.05)
+            self.assertFalse(money.done(), 'money event evaluated before its ruleset compiled')
             release.set()
-            a, b = await asyncio.gather(first, duplicate)
-            self.assertEqual(a, b)
-            self.assertEqual(a[0], 200)
-            self.assertEqual(a[1]['decision'], 'ACK')
+            self.assertEqual((await money)[1]['decision'], 'APPROVE')
 
-    async def test_compile_timeout_never_installs_partial_rules(self):
+    async def test_back_to_back_updates_ack_immediately_and_apply_in_order(self):
+        n = Night(self.client, ruleset())
+        await n.post(n.start_event())
+        a = await asyncio.wait_for(n.post(n.ev(2, 'RULES_UPDATE', 1, rules=ruleset('T-HOLD-BIG'))), 2)
+        b = await asyncio.wait_for(n.post(n.ev(3, 'RULES_UPDATE', 2, rules=ruleset())), 2)
+        self.assertEqual((a[1]['decision'], b[1]['decision']), ('ACK', 'ACK'))
+        status, body = await n.post(n.transfer(4, 3, 30000))
+        self.assertEqual((body['decision'], body['matched_rules']), ('APPROVE', []))
+
+    async def test_compile_timeout_falls_back_to_parser(self):
         async def slow_rule(text, budget):
             await asyncio.sleep(1)
+        rs = {'version': 'T', 'default': {'decision': 'APPROVE', 'reason': 'NONE'},
+              'rules': [{'id': 'X', 'priority': 1, 'enabled': True,
+                         'text': 'If the amount is 777 Taka or more, hold it as mule activity and keep checking the rest.'},
+                        {'id': 'Y', 'priority': 2, 'enabled': True, 'text': 'second valid rule'}]}
         with patch('app.compiler.compile_rule', side_effect=slow_rule):
-            rs, ok = await compiler.compile_ruleset(self.partial_rules(), budget=0.02)
+            out, ok = await compiler.compile_ruleset(rs, budget=0.05)
         self.assertFalse(ok)
-        self.assertEqual(rs['rules'], [])
+        self.assertEqual([r['id'] for r in out['rules']], ['X'])
+        self.assertEqual(out['rules'][0]['when'], {'fact': 'event.amount', 'op': 'gte', 'value': 777})
 
     async def test_rule_budget_leaves_time_for_fallback(self):
         async def exhausted_model(text, budget):
@@ -311,7 +340,7 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ok)
         self.assertEqual(len(rs['rules']), 2)
 
-    async def test_compile_exception_never_installs_partial_rules(self):
+    async def test_compile_exception_keeps_the_other_rules(self):
         async def crashed_rule(text, budget):
             if text == 'second valid rule':
                 raise RuntimeError('translator unavailable')
@@ -319,7 +348,7 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         with patch('app.compiler.compile_rule', side_effect=crashed_rule):
             rs, ok = await compiler.compile_ruleset(self.partial_rules())
         self.assertFalse(ok)
-        self.assertEqual(rs['rules'], [])
+        self.assertEqual([r['id'] for r in rs['rules']], ['P'])
 
 
 if __name__ == '__main__':

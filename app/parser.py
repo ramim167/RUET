@@ -732,6 +732,28 @@ def identify_fact(subj, full_low, op, value):
     return None
 
 
+NUMERIC_EVENT_FIELDS = {"event.amount", "event.customer.account_age_days",
+                        "event.customer.last_active_days", "event.customer.avg_monthly_out",
+                        "event.ref_seq"}
+
+
+def _undefine_text_comparisons(c):
+    """A numeric comparison on a text field means the phrase named something the
+    keyword table does not define (e.g. "the device has been registered for less
+    than 3 days"): make it an explicitly undefined fact (always missing)."""
+    if not isinstance(c, dict):
+        return c
+    for k in ("all", "any"):
+        if k in c:
+            return {k: [_undefine_text_comparisons(x) for x in c[k]]}
+    if "not" in c:
+        return {"not": _undefine_text_comparisons(c["not"])}
+    f = c.get("fact")
+    if isinstance(f, str) and f.startswith("event.") and f not in NUMERIC_EVENT_FIELDS             and c.get("op") in ("gt", "gte", "lt", "lte"):
+        return dict(c, fact="undefined." + f[len("event."):].replace(".", "_") + "_number")
+    return c
+
+
 def flatten(c):
     """Merge nested all-in-all / any-in-any groups (same meaning, canonical shape)."""
     if not isinstance(c, dict):
@@ -759,7 +781,7 @@ def parse_rule(text):
         cond_text = strip_outcome(protected)
         cond_text = re.sub(r"\b(?:when|if)\b", " ", cond_text, count=1, flags=re.I)
         cond_text = re.sub(r"\s+", " ", cond_text)
-        when = flatten(parse_cond(cond_text, vals))
+        when = _undefine_text_comparisons(flatten(parse_cond(cond_text, vals)))
         return {"when": when, "then": then, "stop": stop}
     except ParseError:
         return None

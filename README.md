@@ -29,11 +29,20 @@ cp .env.example .env                                # then put your key in .env
 
 | Variable | Meaning |
 |---|---|
-| `ANTHROPIC_BASE_URL` | Messages API base URL (default `https://api.anthropic.com`) |
-| `ANTHROPIC_AUTH_TOKEN` | Bearer token (proxy keys) — or `ANTHROPIC_API_KEY` for a direct Anthropic key |
+| `NIGHTWATCH_LLM_BASE_URL` | Messages API base URL (default `https://api.anthropic.com`; proxy: `https://api.fableaiapi.com`) |
+| `NIGHTWATCH_LLM_TOKEN` | Bearer token (proxy keys) — or `NIGHTWATCH_LLM_API_KEY` for a direct Anthropic key (`x-api-key`) |
 | `NIGHTWATCH_MODELS` | Compiler models, primary first (default `claude-opus-5-5,claude-sonnet-5-5`) |
 | `NIGHTWATCH_RPM` | Max LLM requests per minute (default 50) |
 | `PORT` | Port for the Docker / Procfile start command |
+
+Night Watch names are used on purpose: tools such as coding assistants set their own
+`ANTHROPIC_*` variables in the shell, which used to send our proxy token to the wrong
+server. Resolution order: `NIGHTWATCH_LLM_*` in the host environment, then in `.env`,
+then legacy `ANTHROPIC_*` written in `.env`, then the host's `ANTHROPIC_*`. The base URL
+and the credential always come from the same source.
+
+`GET /` reports the live LLM state (`llm_status`: source, base URL, calls, ok, errors,
+last error). Check it right after deploying: `errors` must stay 0.
 
 Without any key the service still works: rules are compiled by the built-in deterministic parser.
 
@@ -89,7 +98,7 @@ POST /decide ──► validate (400 codes) ──► session lookup / UNKNOWN_S
                                               │
                                               ├─ money in  → credit, APPROVE
                                               ├─ money out → frozen? → funds? → rules → hold capacity → freeze → apply
-                                              ├─ SESSION_START / RULES_UPDATE → compile all → ACK + activate, or 422
+                                              ├─ SESSION_START / RULES_UPDATE → ACK at once, compile in background
                                               └─ ANALYST_VERDICT → release / capture / confirmed-fraud payee
 ```
 
@@ -127,11 +136,14 @@ For offline verification set `NIGHTWATCH_DISABLE_LLM=1` (PowerShell:
 `$env:NIGHTWATCH_DISABLE_LLM='1'`). This disables API calls for engine/replay tests;
 the explicit `eval_compiler llm` command calls the provider and needs credentials.
 
-Ruleset compilation has a 6.5-second budget. A failed compilation returns
-`422 {"error":"COMPILATION_FAILED"}` and consumes that sequence number. A failed
-update retains the previous complete ruleset; a failed start retains its supplied
-default and opening balances. A duplicate repeats the original response, including
-a 422. Missing-slot timers start when a later event first demonstrates the gap;
+Ruleset compilation has a 6.5-second budget and runs in the background: SESSION_START
+and RULES_UPDATE are answered with the plain ACK at once (the expected answer is always
+the ACK, Rule Language §1.8), and the next money event waits for the compilation.
+422 is never returned. Every enabled rule that compiles is used; a rule the LLM cannot
+compile in time falls back to the cache / deterministic parser; a rule nothing can
+compile is left out. If no rule of a RULES_UPDATE compiles, the previous ruleset stays
+in force; if no rule of a SESSION_START compiles, the night runs on its default.
+Missing-slot timers start when a later event first demonstrates the gap;
 processing another buffered event does not restart an already elapsed wait.
 
 The generated tests round-trip 300 spoken conditions through depth five, compare

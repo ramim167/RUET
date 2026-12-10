@@ -5,7 +5,7 @@ import logging
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from .compiler import llm_configured
+from .compiler import llm_configured, llm_status
 from .engine import ENGINE
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -31,7 +31,7 @@ async def health():
 @app.get("/")
 async def root():
     return JSONResponse({"service": "Night Watch rule engine", "endpoints": ["GET /health", "POST /decide"],
-                         "llm": llm_configured()})
+                         "llm": llm_configured(), "llm_status": llm_status()})
 
 
 @app.post("/decide")

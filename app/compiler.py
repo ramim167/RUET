@@ -29,8 +29,17 @@ SEED_FILE = ROOT / "app" / "seed_rules.json"
 CACHE_SCHEMA_VERSION = 2
 
 
+DOTENV = {}
+
+
 def load_env_file():
-    """Load local defaults without overriding explicitly configured host values."""
+    """Load local defaults without overriding explicitly configured host values.
+
+    The raw .env values are also kept in DOTENV, so LLM credentials written in
+    .env are never mixed with unrelated ANTHROPIC_* variables of the shell
+    (e.g. the ones a coding assistant sets for itself).
+    """
+    DOTENV.clear()
     p = ROOT / ".env"
     if not p.exists():
         return
@@ -41,17 +50,42 @@ def load_env_file():
         k, v = line.split("=", 1)
         k, v = k.strip(), v.strip().strip('"').strip("'")
         if v:
+            DOTENV[k] = v
             os.environ.setdefault(k, v)
 
 
 load_env_file()
 
 
+DEFAULT_BASE = "https://api.anthropic.com"
+
+
+def _llm_credentials():
+    """(base_url, bearer_token, api_key, source) from one consistent source.
+
+    Priority: NIGHTWATCH_LLM_* (host env, then .env)  >  ANTHROPIC_* written in
+    .env  >  ANTHROPIC_* of the host environment.  Base URL and credential are
+    always taken from the same source, so they can never be mixed up.
+    """
+    for src, label in ((os.environ, "env:NIGHTWATCH_LLM_*"), (DOTENV, ".env:NIGHTWATCH_LLM_*")):
+        tok, key = src.get("NIGHTWATCH_LLM_TOKEN", ""), src.get("NIGHTWATCH_LLM_API_KEY", "")
+        if tok or key:
+            return (src.get("NIGHTWATCH_LLM_BASE_URL") or DEFAULT_BASE).rstrip("/"), tok, key, label
+    tok, key = DOTENV.get("ANTHROPIC_AUTH_TOKEN", ""), DOTENV.get("ANTHROPIC_API_KEY", "")
+    if tok or key:
+        return (DOTENV.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE).rstrip("/"), tok, key, ".env:ANTHROPIC_*"
+    env = os.environ
+    return ((env.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE).rstrip("/"),
+            env.get("ANTHROPIC_AUTH_TOKEN", ""), env.get("ANTHROPIC_API_KEY", ""), "env:ANTHROPIC_*")
+
+
 def _settings():
+    base, token, key, source = _llm_credentials()
     return {
-        "base": os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/"),
-        "token": os.environ.get("ANTHROPIC_AUTH_TOKEN", ""),
-        "key": os.environ.get("ANTHROPIC_API_KEY", ""),
+        "base": base,
+        "token": token,
+        "key": key,
+        "source": source,
         "model": os.environ.get("NIGHTWATCH_MODEL", "claude-sonnet-5-5"),
         "timeout": float(os.environ.get("NIGHTWATCH_LLM_TIMEOUT", "6.0")),
     }
@@ -200,7 +234,31 @@ def _http():
     return _client
 
 
+LLM_STATUS = {"calls": 0, "ok": 0, "errors": 0, "last_ok": None, "last_error": None}
+
+
+def llm_status():
+    s = _settings()
+    return {"configured": llm_configured(), "source": s["source"], "base_url": s["base"],
+            "models": [m.strip() for m in os.environ.get(
+                "NIGHTWATCH_MODELS", "claude-opus-5-5,claude-sonnet-5-5").split(",") if m.strip()],
+            **LLM_STATUS}
+
+
 async def _llm_call(text, model, timeout, feedback=None):
+    try:
+        reply = await _llm_call_raw(text, model, timeout, feedback)
+    except Exception as e:
+        LLM_STATUS["errors"] += 1
+        LLM_STATUS["last_error"] = f"{time.strftime('%H:%M:%S')} {str(e)[:160]}"
+        raise
+    LLM_STATUS["ok"] += 1
+    LLM_STATUS["last_ok"] = time.strftime("%H:%M:%S")
+    return reply
+
+
+async def _llm_call_raw(text, model, timeout, feedback=None):
+    LLM_STATUS["calls"] += 1
     s = _settings()
     headers = {"anthropic-version": "2023-06-01", "content-type": "application/json"}
     if s["token"]:
@@ -317,6 +375,13 @@ async def _compile_one(text, model, deadline):
             if "HTTP 429" in str(e):
                 LIMITER.cool_down()
                 raise RateLimited(str(e))
+            if "HTTP 401" in str(e) or "HTTP 403" in str(e):
+                # wrong key or wrong base URL: do not hammer the provider,
+                # the deterministic parser takes over for a while
+                log.error("LLM authentication failed (%s via %s); check NIGHTWATCH_LLM_BASE_URL / "
+                          "NIGHTWATCH_LLM_TOKEN. Using the parser for 60 s.", s_base(), _settings()["source"])
+                LIMITER.cool_down(60.0)
+                raise RateLimited(str(e))
             raise
         try:
             return _guard_event_type(text, normalize(_extract_json(reply)))
@@ -324,6 +389,10 @@ async def _compile_one(text, model, deadline):
             feedback = (reply, str(e))
             log.warning("LLM output invalid (%s), retrying", e)
     raise BadRule("LLM output invalid twice")
+
+
+def s_base():
+    return _settings()["base"]
 
 
 def _canon(x):
@@ -443,25 +512,46 @@ def _sort_key(r):
     return (p, str(r.get("id", "")))
 
 
+def _fallback(text):
+    """Instant compilation without the LLM: cache, then the deterministic parser."""
+    if not isinstance(text, str):
+        return None
+    hit = CACHE.get(text)
+    if hit is not None:
+        return hit
+    p = _parsed(text)
+    return dict(p, source="parser") if p is not None else None
+
+
 async def compile_ruleset(rs, budget=6.5):
-    """Compile a ruleset.  Returns (compiled_ruleset, ok)."""
+    """Compile a ruleset.  Returns (compiled_ruleset, ok).
+
+    Best effort: every enabled rule that can be compiled is kept (a rule that
+    cannot be compiled is left out and ok is False).  If the LLM is too slow,
+    the remaining rules fall back to the cache / deterministic parser while
+    the LLM keeps running in the background to fill the cache.
+    """
     rules = rs.get("rules") or []
     default = rs.get("default") or {}
     ordered = sorted([r for r in rules if isinstance(r, dict)], key=_sort_key)
     enabled = [r for r in ordered if r.get("enabled") is True]
-    # Leave time to return the deterministic fallback after an LLM timeout,
-    # before the enclosing ruleset deadline expires.
-    rule_budget = max(0.0, budget - min(0.1, budget / 10))
-    try:
-        results = await asyncio.wait_for(
-            asyncio.gather(*(compile_rule(r.get("text"), rule_budget) for r in enabled),
-                           return_exceptions=True), timeout=budget)
-    except asyncio.TimeoutError:
-        log.error("ruleset compilation exceeded %.2f s", budget)
-        results = [None] * len(enabled)
+    rule_budget = max(0.0, budget - min(0.3, budget / 10))
+    tasks = [asyncio.ensure_future(compile_rule(r.get("text"), rule_budget)) for r in enabled]
+    if tasks:
+        await asyncio.wait(tasks, timeout=budget)
     compiled = []
     ok = True
-    for r, c in zip(enabled, results):
+    for r, t in zip(enabled, tasks):
+        c = None
+        if t.done() and not t.cancelled() and t.exception() is None:
+            c = t.result()
+        else:
+            if not t.done():
+                t.cancel()
+            elif not t.cancelled() and t.exception() is not None:
+                log.warning("rule %s compile raised %r", r.get("id"), t.exception())
+        if not isinstance(c, dict):
+            c = _fallback(r.get("text"))
         if not isinstance(c, dict):
             ok = False
             log.error("could not compile rule %s: %r", r.get("id"), r.get("text"))
@@ -472,4 +562,4 @@ async def compile_ruleset(rs, budget=6.5):
     d = default.get("decision") if default.get("decision") in DECISIONS else "APPROVE"
     reason = default.get("reason") if default.get("reason") in REASONS else "NONE"
     return {"version": rs.get("version"), "default": {"decision": d, "reason": reason},
-            "rules": compiled if ok else []}, ok
+            "rules": compiled, "failed": len(enabled) - len(compiled)}, ok
