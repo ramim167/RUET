@@ -147,6 +147,37 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body['balance_after'], 100000)
         self.assertEqual(body['matched_rules'], ['E'])
 
+    async def test_new_memo_rule_reads_history_and_reserves_the_transfer_once(self):
+        n = Night(self.client, ruleset())
+        await n.post(n.start_event())
+        self.assertEqual((await n.post(n.transfer(2, 1, 1000, memo="Rent")))[1]["balance_after"],
+                         99000)
+        update = ruleset()
+        update["rules"].append({
+            "id": "HIST-MEMO", "priority": 10, "enabled": True,
+            "text": "If the memo of the account's most recent earlier transfer contains any of "
+                    "these, ignoring case: \"rent\", hold it as mule activity and keep checking the rest.",
+        })
+        transfer = n.transfer(4, 3, 6000, memo="food")
+        first, updated, duplicate = await asyncio.gather(
+            n.post(transfer),
+            n.post(n.ev(3, "RULES_UPDATE", 2, rules=update)),
+            n.post(transfer),
+        )
+        self.assertEqual(updated[1]["decision"], "ACK")
+        self.assertEqual(duplicate, first)
+        http_status, body = first
+        self.assertEqual(http_status, 200)
+        self.assertEqual(body["facts"], {"f.last_memo": "Rent"})
+        self.assertEqual(body["matched_rules"], ["HIST-MEMO"])
+        self.assertEqual((body["decision"], body["balance_after"]), ("HOLD", 93000))
+
+        await n.post(n.ev(5, "ANALYST_VERDICT", 4, ref_seq=4, verdict="FRAUD"))
+        next_status, next_body = await n.post(n.transfer(6, 5, 1, memo="Rent"))
+        self.assertEqual(next_status, 200)
+        self.assertEqual(next_body["facts"], {"f.last_memo": "food"})
+        self.assertEqual((next_body["decision"], next_body["balance_after"]), ("APPROVE", 98999))
+
     def partial_rules(self):
         return {'version': 'PARTIAL', 'default': {'decision': 'DECLINE', 'reason': 'MULE_ACTIVITY'},
                 'rules': [{'id': 'P', 'priority': 1, 'enabled': True, 'text': 'first valid rule'},
