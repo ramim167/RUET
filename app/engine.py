@@ -15,6 +15,7 @@ from datetime import datetime
 from .compiler import compile_ruleset
 from .evaluator import MISSING, FactContext, eval_cond, facts_read
 from .keywords import ECHO_FACTS, MONEY_IN, MONEY_OUT
+from .history import EventHistory
 from .validation import validate_event
 
 log = logging.getLogger("nightwatch.engine")
@@ -65,7 +66,7 @@ class Session:
         self.canon = {}            # seq -> canonical payload of the stored event
         self.pending = {}          # seq -> Pending (arrived, waiting for its turn)
         self.next_seq = 1
-        self.history = []          # [(t, event)] processed valid events in seq order
+        self.history = EventHistory()  # every processed valid event, independently of live rules
         self.events = {}           # seq -> processed event
         self.holds = {}            # seq -> open/closed hold record
         self.hold_used = {}        # (date, hour) -> holds taken

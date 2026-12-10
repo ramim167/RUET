@@ -38,7 +38,21 @@ def jeq(a, b):
     ta, tb = jtype(a), jtype(b)
     if ta != tb:
         return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(jeq(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(jeq(a[k], b[k]) for k in a)
     return a == b
+
+
+def json_key(value):
+    """Hashable identity with strict JSON types, including nested containers."""
+    kind = jtype(value)
+    if isinstance(value, list):
+        value = tuple(json_key(v) for v in value)
+    elif isinstance(value, dict):
+        value = tuple((k, json_key(v)) for k, v in sorted(value.items()))
+    return kind, value
 
 
 def get_path(obj, path):
@@ -94,6 +108,8 @@ def compute_feature(name, ev, t, history):
     filt = spec["filter"]
     window = spec["window"]
     lo = t - window * 60 if window is not None else None
+    if hasattr(history, 'candidates'):
+        history = history.candidates(spec['key'], k, types, lo, t if lo is not None else None)
 
     def qualifies(pe, pt):
         if pe.get("type") not in types:
@@ -132,7 +148,7 @@ def compute_feature(name, ev, t, history):
             v = _field(pe, spec["field"])
             if v is MISSING:
                 continue
-            seen.add((jtype(v), v if not isinstance(v, (list, dict)) else repr(v)))
+            seen.add(json_key(v))
         return len(seen)
     if kind == "sum":
         s = 0
@@ -222,7 +238,10 @@ class FactContext:
             payee = cp.get("account_id")
             cust = (ev.get("customer") or {}).get("id")
             latest_t = None
-            for pt, pe in self.history:
+            history = self.history
+            if hasattr(history, 'candidates'):
+                history = history.candidates('customer', cust, {'BENEFICIARY_ADD'})
+            for pt, pe in history:
                 if pe.get("type") != "BENEFICIARY_ADD":
                     continue
                 if (pe.get("customer") or {}).get("id") != cust:
