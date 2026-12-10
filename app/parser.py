@@ -584,6 +584,7 @@ def identify_fact(subj, full_low, op, value):
         return identify_feature(low) or "undefined.earlier_memo"
     # built-ins and simple fields first
     windowed = HISTORY_WINDOW.search(lowall)
+    elapsed = ELAPSED.search(lowall)
     is_hist = windowed or re.search(r"\b(?:sum|total|number of|largest|biggest|different)\b", lowall)
     if re.search(r"never (?:paid|sent money to|transferred to)|new payee|payee .* is new|payee is new", lowall) and not is_hist:
         if op is None:
@@ -625,11 +626,11 @@ def identify_fact(subj, full_low, op, value):
     if re.search(r'last active|inactive|dormant for', low):
         return 'event.customer.last_active_days'
     # features (history)
-    if windowed or ELAPSED.search(lowall) or re.search(r"since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
+    if windowed or elapsed or re.search(r"since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
         f = identify_feature(lowall)
         if f:
             return f
-        if windowed or re.search(r"number of|times|different|sum|total|largest|already", lowall):
+        if windowed or elapsed or re.search(r"number of|times|different|sum|total|largest|already", lowall):
             name = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:40] or "feature"
             return "undefined." + name
     # event fields
