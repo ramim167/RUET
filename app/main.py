@@ -19,6 +19,10 @@ def _json(status, body):
                     status_code=status, media_type="application/json")
 
 
+def _reject_constant(value):
+    raise ValueError(f"Not a JSON number: {value}")
+
+
 @app.get("/health")
 async def health():
     return JSONResponse({"status": "ok"})
@@ -34,7 +38,7 @@ async def root():
 async def decide(request: Request):
     raw = await request.body()
     try:
-        ev = json.loads(raw.decode("utf-8"))
+        ev = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
     except Exception:
         return _json(400, {"error": "MALFORMED_JSON"})
     if not isinstance(ev, dict):

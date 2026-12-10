@@ -1,5 +1,6 @@
 """HTTP regressions for deadlines, compilation and newly parsed rule texts."""
 import asyncio
+import json
 import time
 import unittest
 from unittest.mock import patch
@@ -41,6 +42,26 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([body['balance_after'] for _, body in responses],
                          [99000, 98000, 97000, 96000, 95000, 94000])
         self.assertEqual(await n.post(n.transfer(12, 12, 1000)),
+                         (409, {'error': 'STALE_SEQ'}))
+
+    async def test_non_json_numbers_are_malformed_and_consume_no_sequence(self):
+        n = Night(self.client, ruleset())
+        await n.post(n.start_event())
+        valid = n.transfer(2, 1, 1000)
+        for token in ('NaN', 'Infinity', '-Infinity'):
+            with self.subTest(token=token):
+                raw = json.dumps(valid).replace('"amount": 1000', f'"amount": {token}')
+                self.assertEqual(await n.post(raw), (400, {'error': 'MALFORMED_JSON'}))
+        self.assertEqual((await n.post(valid))[1]['balance_after'], 99000)
+
+    async def test_sparse_sequence_numbers_do_not_allocate_missing_slots(self):
+        n = Night(self.client, ruleset(), gap=10)
+        await n.post(n.start_event())
+        seq = 10**12
+        status, body = await asyncio.wait_for(n.post(n.transfer(seq, 1, 1000)), 1)
+        self.assertEqual(status, 200)
+        self.assertEqual(body['balance_after'], 99000)
+        self.assertEqual(await n.post(n.transfer(seq-1, 0, 1000)),
                          (409, {'error': 'STALE_SEQ'}))
 
     async def test_quoted_outcome_is_only_memo_data(self):

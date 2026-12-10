@@ -65,7 +65,6 @@ class Session:
         self.canon = {}            # seq -> canonical payload of the stored event
         self.pending = {}          # seq -> Pending (arrived, waiting for its turn)
         self.next_seq = 1
-        self.given_up = set()
         self.history = []          # [(t, event)] processed valid events in seq order
         self.events = {}           # seq -> processed event
         self.holds = {}            # seq -> open/closed hold record
@@ -127,7 +126,7 @@ class Engine:
             if p.canon != canon:
                 return err(409, "PAYLOAD_MISMATCH")
             return await asyncio.shield(p.future)
-        if seq < sess.next_seq or seq in sess.given_up:
+        if seq < sess.next_seq:
             return err(409, "STALE_SEQ")
         if typ == "SESSION_START":
             # a different SESSION_START for a live night at another seq
@@ -199,8 +198,8 @@ class Engine:
                     now = time.monotonic()
                     if now >= deadline:
                         lowest = min(sess.pending)
-                        for s in range(sess.next_seq, lowest):
-                            sess.given_up.add(s)
+                        # next_seq already identifies every abandoned slot.
+                        # Never allocate one set entry per missing integer.
                         sess.next_seq = lowest
                         continue
                     sess.wake.clear()
