@@ -75,7 +75,6 @@ class Session:
         self.ruleset = None        # compiled ruleset in force
         self.current = None        # Pending being processed right now
         self.wake = asyncio.Event()
-        self.blocker_since = time.monotonic()
         self.last_activity = time.monotonic()
         self.task = None
 
@@ -153,7 +152,6 @@ class Engine:
         resp = (200, ack())
         sess.responses[1] = resp
         sess.canon[1] = canonical(ev)
-        sess.blocker_since = time.monotonic()
         sess.task = asyncio.ensure_future(self._run(sess))
         self._gc()
         return resp
@@ -184,7 +182,6 @@ class Engine:
                     sess.responses[seq] = resp
                     sess.canon[seq] = p.canon
                     sess.next_seq = seq + 1
-                    sess.blocker_since = time.monotonic()
                     sess.current = None
                     if not p.future.done():
                         p.future.set_result(resp)
@@ -197,14 +194,16 @@ class Engine:
                 if sess.pending:
                     # a later event is waiting for a seq that has not arrived
                     first_wait = min(x.arrived for x in sess.pending.values())
-                    deadline = max(first_wait, sess.blocker_since) + sess.gap
+                    # Every parked later event already proves that its earlier
+                    # slots are missing. Do not restart their timers after each
+                    # processed event: interleaved gaps must expire together.
+                    deadline = first_wait + sess.gap
                     now = time.monotonic()
                     if now >= deadline:
                         lowest = min(sess.pending)
                         for s in range(sess.next_seq, lowest):
                             sess.given_up.add(s)
                         sess.next_seq = lowest
-                        sess.blocker_since = now
                         continue
                     sess.wake.clear()
                     try:
