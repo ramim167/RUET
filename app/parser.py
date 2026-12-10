@@ -241,6 +241,7 @@ ENUM_WORDS = [
 AGE_WORDS = [(r"60 or more|60\+|over 60|60 and (?:over|above)|aged 60", "60+"),
              (r"46\s*(?:-|to)\s*59", "46-59"), (r"36\s*(?:-|to)\s*45", "36-45"),
              (r"26\s*(?:-|to)\s*35", "26-35"), (r"18\s*(?:-|to)\s*25", "18-25")]
+AGE_BAND = r"(?:18-25|26-35|36-45|46-59|60\+)"
 RAILS = ["NPSB", "BEFTN", "RTGS", "INTERNAL"]
 EVENT_TYPE_NAMES = {
     'login': 'LOGIN', 'device change': 'DEVICE_CHANGE', 'sim swap': 'SIM_SWAP',
@@ -262,6 +263,8 @@ def parse_value_list(s, vals):
         item = re.sub(r'\s+(?:Taka|minutes|days)$', '', item, flags=re.I)
         if re.fullmatch(r'(?:the\s+(?:number|string)\s+)?(?:QSTR\d+|-?\d+|true|false|null)', item):
             items.append(typed_value(item, vals))
+        elif re.fullmatch(AGE_BAND, item):
+            items.append(item)
         elif re.fullmatch(r'[A-Z][A-Z0-9_+-]+', item):
             items.append(item)
         else:
@@ -294,7 +297,7 @@ def typed_value(s, vals):
     m = re.match(r"(true|false|null)\b", s, re.I)
     if m:
         return {"true": True, "false": False, "null": None}[m.group(1).lower()]
-    m = re.match(r'(18-25|26-35|36-45|46-59|60\+)(?:\s|$)', s)
+    m = re.match(rf'({AGE_BAND})(?:\s|$)', s)
     if m:
         return m.group(1)
     m = re.match(NUM, s)

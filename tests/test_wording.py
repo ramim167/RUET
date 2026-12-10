@@ -59,3 +59,14 @@ class WordingTests(unittest.TestCase):
         self.check_wording([
             "the number of full minutes since the customer last signed in successfully is at least 2",
         ], "f.mins_since_login", "gte", 2)
+
+    def test_compact_age_band_lists(self):
+        self.check_wording([
+            "the customer's age band is one of these: 18-25, 60+",
+            "the customer's age group is one of 18-25 and 60+",
+        ], "event.customer.age_band", "in", ["18-25", "60+"])
+
+    def test_mixed_age_band_values_keep_their_types(self):
+        self.check_wording([
+            'the customer’s age band is none of these: 60+, the number 60, "18-25"',
+        ], "event.customer.age_band", "not_in", ["60+", 60, "18-25"])
