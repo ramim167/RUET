@@ -42,7 +42,41 @@ Without any key the service still works: rules are compiled by the built-in dete
 * **Docker** (Railway, Fly.io, Render, any VPS): `docker build -t nightwatch . && docker run -p 8000:8000 --env-file .env nightwatch`
 * **Procfile** platforms (Railway / Heroku-style): the `Procfile` starts uvicorn with one worker on `$PORT`.
 
-Keep it up for the whole evaluation window and never scale above one instance.
+Keep one worker and one instance running until finalists are announced on
+**14 December 2026, 10:00 PM Bangladesh time (UTC+06:00)**. State is in memory:
+a process restart loses active nights. Disable automatic deployments before the
+submission deadline so later repository activity cannot replace the live service.
+Deploy compiler/parser updates with a fresh generated `cache/compiled_rules.json`
+before the deadline so older cached translations do not mask the fixes. Docker
+builds already exclude this generated cache; the official seed translations remain
+in `app/seed_rules.json`.
+
+## Submission checklist
+
+* Before **10 December 2026, 10:00 PM BST**, the team leader submits the public HTTPS
+  API base URL, GitHub repository link and explanation video through the official form.
+* Verify `GET /health` returns HTTP 200 and `{"status":"ok"}` on the deployed URL.
+  Record the exact deployed commit hash for submission / review.
+* Keep the repository **private until 10:00 PM**, then make it **public by 10:05 PM**.
+  Changing repository visibility does not require a commit or redeployment.
+* After 10:00 PM, make **no commits or redeployments** and keep the service live and
+  unchanged until finalists are announced. These dates follow the supplied round
+  announcement; the problem statement's shorter 48-hour evaluation window does not
+  shorten the announcement's uptime requirement.
+* Every team member must be able to explain the implementation. Check the official
+  submission form and Participant Guidelines for any additional instructions.
+
+## Stack, credits and AI tools
+
+Python 3, FastAPI (HTTP API), Uvicorn (ASGI server), and HTTPX (HTTP client) are the
+open-source runtime dependencies. Tests use Python's standard-library unittest and
+asyncio alongside HTTPX. Dependency declarations are in `requirements.txt`.
+
+**AI coding assistants used: Anthropic Claude and OpenAI Codex.** They assisted
+implementation, review, fixes and regression tests. The optional runtime rule
+compiler also uses the Anthropic-compatible models configured by `NIGHTWATCH_MODELS`;
+this is separate from the coding-assistant disclosure. The deterministic parser
+handles compilation when no API key is configured or a model is unavailable.
 
 ## How it works
 
@@ -55,7 +89,7 @@ POST /decide ──► validate (400 codes) ──► session lookup / UNKNOWN_S
                                               │
                                               ├─ money in  → credit, APPROVE
                                               ├─ money out → frozen? → funds? → rules → hold capacity → freeze → apply
-                                              ├─ RULES_UPDATE → swap compiled ruleset
+                                              ├─ SESSION_START / RULES_UPDATE → compile all → ACK + activate, or 422
                                               └─ ANALYST_VERDICT → release / capture / confirmed-fraud payee
 ```
 
@@ -72,8 +106,21 @@ Design choices and every interpretation of the spec are listed in [DECISIONS.md]
 
 ```bash
 python -m tests.test_engine                                   # 60+ edge-case checks, no LLM needed
+python -m tests.test_features                                 # keyword features and strict operators
+python -m unittest tests.test_parser tests.test_regressions   # parser / HTTP regressions; no LLM calls
 python -m tests.replay tests/data/Night_Watch_Night_0.json    # official practice night (in-process)
 python -m tests.replay tests/data/Night_Watch_Night_0.json http://localhost:8000   # against a server
-python -m tests.eval_compiler parser all                      # parser on 34 rule texts
-python -m tests.eval_compiler llm all                         # LLM compiler on 34 rule texts
+python -m tests.eval_compiler parser all                      # parser on all 44 rule fixtures
+python -m tests.eval_compiler llm all                         # live compiler on all 44 fixtures
 ```
+
+For offline verification set `NIGHTWATCH_DISABLE_LLM=1` (PowerShell:
+`$env:NIGHTWATCH_DISABLE_LLM='1'`). This disables API calls for engine/replay tests;
+the explicit `eval_compiler llm` command calls the provider and needs credentials.
+
+Ruleset compilation has a 6.5-second budget. A failed compilation returns
+`422 {"error":"COMPILATION_FAILED"}` and consumes that sequence number. A failed
+update retains the previous complete ruleset; a failed start retains its supplied
+default and opening balances. A duplicate repeats the original response, including
+a 422. Missing-slot timers start when a later event first demonstrates the gap;
+processing another buffered event does not restart an already elapsed wait.

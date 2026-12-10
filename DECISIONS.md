@@ -5,6 +5,10 @@ engineering choice was needed, is written down here with the reason.
 
 ## Interpretation of the specification
 
+Items 1, 2 and 4 below preserve the implementation's interpretations where the
+supplied pack is not explicit. Confirm these with the organizers if clarification
+is available; passing Night 0 does not independently prove these assumptions.
+
 | # | Question | Decision | Why |
 |---|----------|----------|-----|
 | 1 | Several matched rules with different decisions: which one wins? | The most severe decision among matched rules: DECLINE > HOLD > APPROVE. If nothing matches, the ruleset `default` applies. | The spec never says "first match wins"; "keep checking the rest" only makes sense if later matches can still change the outcome. Severity is the standard fraud-engine convention. Night 0 is consistent with it. |
@@ -13,10 +17,10 @@ engineering choice was needed, is written down here with the reason.
 | 4 | Duplicate detection: what is "the same payload"? | The whole event JSON **except `received_at`**. | `received_at` is network data (§7.2: "delayed by the network … has no order"). A re-delivery can carry another `received_at`; it is still the same event. |
 | 5 | `received_at` earlier than `ts` | 400 `INVALID_FIELD`. | §7.2 says it is never earlier than `ts`, so it is an impossible value. |
 | 6 | `SESSION_START` with `seq` other than 1 | 400 `INVALID_FIELD`; a different `SESSION_START` at seq 1 for a live night is 409 `PAYLOAD_MISMATCH`. | §6: seq 1 is always SESSION_START. |
-| 7 | Gap timeout start | When a later event is waiting for a missing seq, the missing seq is given up `gap_timeout_ms` after max(arrival of the earliest waiting event, moment the previous seq finished). All missing seqs below the lowest waiting seq are given up together. | Never waits forever, never waits longer than needed, and an ooo wave (≤100 ms stagger) is never broken. A late copy (≥4 s later) gets 409 `STALE_SEQ`. |
+| 7 | Gap timeout start | A missing slot's wait is measured from the earliest parked event proving that gap. Processing an earlier buffered event never resets an elapsed wait. All missing seqs below the lowest waiting seq are given up together. | Interleaved gaps in one burst share elapsed waiting time instead of accumulating 1.5 s per gap. An ooo wave (≤100 ms stagger) fits inside the wait. A late copy gets 409 `STALE_SEQ`. |
 | 8 | Event order among valid events | Strictly by `seq`. `ts` / `received_at` never decide order. | §7.2. |
-| 9 | 422 `COMPILATION_FAILED` | Never returned. SESSION_START / RULES_UPDATE are always ACKed (the expected answer is always ACK, §1.8); compilation runs in the background and the next money event waits for it. A rule that can not be compiled at all is skipped. | Returning 422 always loses that event's checks, ACK never does. |
-| 10 | Compile time vs 8 s limit | Rules are compiled as soon as a SESSION_START / RULES_UPDATE arrives (even out of order), with a 6.5 s budget, cached by exact text (memory + disk + seeds). | Keeps every request well under 8 s. |
+| 9 | 422 `COMPILATION_FAILED` | The response waits for the entire ruleset to compile. Success installs it atomically and ACKs. Failure returns 422, consumes the seq, and is repeated for duplicates. A failed start keeps config/accounts/default but no rules; a failed update retains the previous ruleset. | Rule Language §1.8. Partial translations must never replace a complete live ruleset. The goal remains to compile every valid rule successfully. |
+| 10 | Compile time vs 8 s limit | Compilation starts as soon as SESSION_START / RULES_UPDATE arrives (even out of order), with a 6.5 s budget enforced for the whole ruleset. Results are cached by exact text. | Leaves headroom inside the 8 s request limit; expired missing-slot waits are not restarted behind compilation. |
 | 11 | Rules mentioning something not in the keyword table | Compiled with a fact named `undefined.<…>`, which always reads as missing. | Rule Language §1.6 item 5: never compute it yourself. |
 | 12 | Unstated event-type checks produced by the LLM | Removed by a guard when the text never names that event type. | §1.7 "Nothing extra". |
 | 13 | Hold capacity hour | Calendar hour (date + hour) of the held event's `ts`, Dhaka clock. Only final HOLDs consume capacity. | §10.3. |
@@ -43,7 +47,7 @@ engineering choice was needed, is written down here with the reason.
 ## Things the user still has to do
 
 1. Deploy (any always-on host, one instance, one worker). Set `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` as environment variables on the host.
-2. Keep it up until 12 Dec 2026, 10:00 PM (BST). Do not redeploy or commit after 10:00 PM on 10 Dec.
-3. Make the GitHub repo public (or share it with the organizer account) before submitting.
-4. Record the 2–3 minute explanation video in your own voice (no AI voice).
+2. Keep it live and unchanged until finalists are announced on 14 Dec 2026, 10:00 PM (BST), following the supplied round announcement and rulebook. Do not redeploy or commit after 10:00 PM on 10 Dec. Disable auto-deploy before the deadline.
+3. Submit the repository link while it is private before 10:00 PM; keep it private until 10:00 PM, then make it public by 10:05 PM. Include the HTTPS base URL and explanation video in the official submission form; retain the deployed commit hash.
+4. Record a short explanation video demonstrating the architecture and a working example. A 2–3 minute duration is a suggestion, not an organizer requirement established by the supplied announcement.
 5. Check the API key's credit / rate limit on the fableaiapi dashboard.
