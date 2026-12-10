@@ -73,6 +73,7 @@ class Session:
         self.confirmed_fraud = set()
         self.ruleset_task = None   # asyncio.Task -> (compiled_ruleset, ok)
         self.ruleset = None        # compiled ruleset in force
+        self.current = None        # Pending being processed right now
         self.wake = asyncio.Event()
         self.blocker_since = time.monotonic()
         self.last_activity = time.monotonic()
@@ -118,9 +119,11 @@ class Engine:
             if sess.canon.get(seq) != canon:
                 return err(409, "PAYLOAD_MISMATCH")
             return sess.responses[seq]
-        # duplicate of a seq that is waiting for its turn
-        if seq in sess.pending:
-            p = sess.pending[seq]
+        # duplicate of a seq that is waiting for its turn, or being processed now
+        p = sess.pending.get(seq)
+        if p is None and sess.current is not None and sess.current.event["seq"] == seq:
+            p = sess.current
+        if p is not None:
             if p.canon != canon:
                 return err(409, "PAYLOAD_MISMATCH")
             return await asyncio.shield(p.future)
@@ -168,6 +171,7 @@ class Engine:
             try:
                 if sess.next_seq in sess.pending:
                     p = sess.pending.pop(sess.next_seq)
+                    sess.current = p
                     try:
                         resp = await self._process(sess, p.event)
                     except Exception:  # never let one event kill the night
@@ -181,9 +185,15 @@ class Engine:
                     sess.canon[seq] = p.canon
                     sess.next_seq = seq + 1
                     sess.blocker_since = time.monotonic()
+                    sess.current = None
                     if not p.future.done():
                         p.future.set_result(resp)
                     continue
+                # safety: anything parked below next_seq can never run; answer it
+                for s in [s for s in sess.pending if s < sess.next_seq]:
+                    stale = sess.pending.pop(s)
+                    if not stale.future.done():
+                        stale.future.set_result(sess.responses.get(s) or err(409, "STALE_SEQ"))
                 if sess.pending:
                     # a later event is waiting for a seq that has not arrived
                     first_wait = min(x.arrived for x in sess.pending.values())

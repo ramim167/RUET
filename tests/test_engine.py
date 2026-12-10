@@ -175,6 +175,25 @@ async def t_idempotency_and_order(c):
     check("dup while pending same answer", r9a == r9b and r9a[1]["balance_after"] == 71000 - 1000, (r9a, r9b))
 
 
+async def t_dup_during_processing(c):
+    print("duplicate while the original is being processed")
+    # a RULES_UPDATE with a text that is not cached makes the next money event wait
+    slow_text = "Hold it for the analysts as an account takeover and keep checking the rest when the amount is 7777 Taka or more."
+    n = Night(c, ruleset())
+    await n.post(n.start_event())
+    rs = {"version": "S", "default": {"decision": "APPROVE", "reason": "NONE"},
+          "rules": [{"id": "S-1", "priority": 1, "enabled": True, "text": slow_text}]}
+    await n.post(n.ev(2, "RULES_UPDATE", 1, rules=rs))
+    e3 = n.transfer(3, 2, 8000)
+    first = asyncio.ensure_future(n.post(e3))
+    await asyncio.sleep(0.05)
+    dups = await asyncio.gather(*(n.post(e3) for _ in range(3)))
+    a = await first
+    check("duplicates during processing share one answer", all(d == a for d in dups), (a, dups))
+    st, b = await n.post(n.transfer(4, 3, 1))
+    check("money taken once", b["balance_after"] == 100000 - 8000 - 1, b)
+
+
 async def t_concurrency(c):
     print("concurrency")
     n = Night(c, ruleset(), accounts=[{"account_id": "A-1", "customer_id": "C-1", "balance": 10000}])
@@ -287,7 +306,7 @@ async def t_features(c):
 async def main():
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=20)
     async with client:
-        for t in (t_validation, t_idempotency_and_order, t_concurrency, t_isolation,
+        for t in (t_validation, t_idempotency_and_order, t_dup_during_processing, t_concurrency, t_isolation,
                   t_capacity_freeze_verdict, t_internal, t_features):
             try:
                 await t(client)
