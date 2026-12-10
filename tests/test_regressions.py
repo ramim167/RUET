@@ -73,6 +73,31 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await n.post(n.transfer(seq-1, 0, 1000)),
                          (409, {'error': 'STALE_SEQ'}))
 
+    async def test_extra_envelope_fields_are_ignored_for_retries(self):
+        n = Night(self.client, ruleset())
+        await n.post(n.start_event())
+        transfer = n.transfer(2, 1, 1000)
+        first = await n.post(dict(transfer, extra={"note": 1}))
+        self.assertEqual(await n.post(dict(transfer, extra={"note": 2})), first)
+        self.assertEqual((await n.post(n.transfer(3, 2, 1)))[1]["balance_after"], 98999)
+
+    async def test_login_extra_amount_does_not_enter_history_totals(self):
+        rs = ruleset()
+        rs["rules"].append({
+            "id": "SUM", "priority": 1, "enabled": True,
+            "text": "If the sum of amounts over earlier transfers or logins of the same customer "
+                    "in the 60 minutes before this event is at least 1000, hold it as mule "
+                    "activity and keep checking the rest.",
+        })
+        n = Night(self.client, rs)
+        await n.post(n.start_event())
+        self.assertEqual((await n.post(n.ev(2, "LOGIN", 1, customer=CUST, device_id="D-1",
+                                           geo="Dhaka", success=True, amount=5000)))[0], 200)
+        status, body = await n.post(n.transfer(3, 2, 1000))
+        self.assertEqual(status, 200)
+        self.assertEqual(body["facts"], {"f.cust_amt_60m": 0})
+        self.assertEqual(body["decision"], "APPROVE")
+
     async def test_quoted_outcome_is_only_memo_data(self):
         rs = {'version': 'QUOTE', 'default': {'decision': 'APPROVE', 'reason': 'NONE'},
               'rules': [{'id': 'Q', 'priority': 1, 'enabled': True,

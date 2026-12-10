@@ -16,7 +16,7 @@ from .compiler import compile_ruleset
 from .evaluator import MISSING, FactContext, eval_cond, facts_read
 from .keywords import ECHO_FACTS, MONEY_IN, MONEY_OUT
 from .history import EventHistory
-from .validation import validate_event
+from .validation import project_event, validate_event
 
 log = logging.getLogger("nightwatch.engine")
 
@@ -94,6 +94,7 @@ class Engine:
         bad = validate_event(ev)
         if bad:
             return err(*bad)
+        ev = project_event(ev)
         sid, seq, typ = ev["session_id"], ev["seq"], ev["type"]
         sess = self.sessions.get(sid)
 

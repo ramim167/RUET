@@ -19,6 +19,33 @@ ENTRY_MODES = {"ONLINE", "POS"}
 VERDICTS = {"FRAUD", "LEGIT"}
 DECISIONS = {"APPROVE", "HOLD", "DECLINE"}
 
+ENVELOPE_FIELDS = {"session_id", "seq", "type", "ts", "received_at"}
+MONEY_FIELDS = {"customer", "account_id", "amount"}
+EVENT_PAYLOAD_FIELDS = {
+    "ANALYST_VERDICT": {"ref_seq", "verdict"},
+    "BENEFICIARY_ADD": {"customer", "beneficiary"},
+    "BILL_PAY": MONEY_FIELDS | {"biller_category"},
+    "CARD_TXN": MONEY_FIELDS | {"card_id", "merchant", "entry_mode"},
+    "DEVICE_CHANGE": {"customer", "old_device_id", "new_device_id"},
+    "LOGIN": {"customer", "device_id", "geo", "success"},
+    "MFS_CASHOUT": MONEY_FIELDS | {"agent_id", "geo", "memo"},
+    "PASSWORD_RESET": {"customer", "device_id", "method"},
+    "REMITTANCE_IN": MONEY_FIELDS | {"source_country"},
+    "RULES_UPDATE": {"rules"},
+    "SALARY_CREDIT": MONEY_FIELDS | {"source"},
+    "SESSION_END": set(),
+    "SESSION_START": {"config"},
+    "SIM_SWAP": {"customer"},
+    "TRANSFER": MONEY_FIELDS | {"rail", "device_id", "geo", "counterparty", "memo"},
+}
+
+
+def project_event(event):
+    """Keep only the fields declared for this validated event by §7."""
+    payload = EVENT_PAYLOAD_FIELDS[event["type"]]
+    return {name: value for name, value in event.items()
+            if name in ENVELOPE_FIELDS or name in payload}
+
 
 class Invalid(Exception):
     def __init__(self, code):
