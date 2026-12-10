@@ -30,6 +30,9 @@ EVENT_AMOUNT_FILTER = re.compile(
     r"(?:(at least|at most|no more than|more than|less than)\s+(-?\d+)|"
     r"(-?\d+)\s*(?:Taka\s+)?or\s+(more|less))", re.I
 )
+FAILED_LOGIN = re.compile(r"\b(?:fail(?:ed|ures?|ing)?|unsuccessful(?:ly)?|"
+                          r"did not (?:succeed|work)|success (?:equals|is) false)\b")
+SUCCESSFUL_LOGIN = re.compile(r"\b(?:successful(?:ly)?|succeeded|success (?:equals|is) true)\b")
 
 
 class ParseError(Exception):
@@ -527,10 +530,10 @@ def identify_feature(low):
             kinds = {"DEVICE_CHANGE"}
     filt = None
     if "LOGIN" in kinds or re.search(r"failed to log in|failed login", low):
-        if re.search(r"fail", low):
+        if FAILED_LOGIN.search(low):
             filt = "false"
             kinds = {"LOGIN"} if kind != "sum" else kinds | {"LOGIN"}
-        elif re.search(r"successful|succeeded|logged in successfully", low):
+        elif SUCCESSFUL_LOGIN.search(low) or kind == "mins_since" and re.search(r"\b(?:logged|signed) in\b", low):
             filt = "true"
     amount_filter = EVENT_AMOUNT_FILTER.search(low)
     if amount_filter:

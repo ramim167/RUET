@@ -60,6 +60,17 @@ class WordingTests(unittest.TestCase):
             "the number of full minutes since the customer last signed in successfully is at least 2",
         ], "f.mins_since_login", "gte", 2)
 
+    def test_a_completed_sign_in_is_successful(self):
+        self.check_wording([
+            "the customer last signed in 5 minutes ago or less",
+        ], "f.mins_since_login", "lte", 5)
+
+    def test_failed_logins_can_be_described_by_their_result(self):
+        self.check_wording([
+            "the number of logins where the login did not succeed for the same customer in the previous 45 minutes is at least 2",
+            "the number of earlier logins of the same customer whose success equals false in the 45 minutes before this event is at least 2",
+        ], "f.failed_logins_45m", "gte", 2)
+
     def test_compact_age_band_lists(self):
         self.check_wording([
             "the customer's age band is one of these: 18-25, 60+",
