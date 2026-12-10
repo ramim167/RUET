@@ -1,0 +1,45 @@
+"""Measure compiler accuracy and latency on tests/compiler_cases.py.
+
+  python -m tests.eval_compiler llm      # LLM only (bypasses cache)
+  python -m tests.eval_compiler parser   # deterministic parser only
+"""
+import asyncio
+import json
+import sys
+import time
+
+from app import compiler, parser
+from tests.compiler_cases import CASES
+
+
+def canon(x):
+    return json.dumps(x, sort_keys=True, ensure_ascii=False)
+
+
+async def main(mode):
+    ok = 0
+    async def one(text, exp):
+        t0 = time.monotonic()
+        try:
+            if mode == "llm":
+                got = await compiler._compile_llm(text, time.monotonic() + 20)
+            else:
+                got = parser.parse_rule(text)
+                got = compiler.normalize(got) if got else None
+        except Exception as e:
+            got = f"ERROR {e}"
+        return text, exp, got, time.monotonic() - t0
+
+    res = await asyncio.gather(*(one(t, e) for t, e in CASES))
+    for text, exp, got, dt in res:
+        good = isinstance(got, dict) and canon(got) == canon(compiler.normalize(exp))
+        ok += good
+        print(f"{'OK ' if good else 'BAD'} {dt:5.2f}s  {text[:70]}")
+        if not good:
+            print("   expected:", canon(exp))
+            print("   got:     ", canon(got) if isinstance(got, dict) else got)
+    print(f"\n{ok}/{len(CASES)} correct")
+
+
+if __name__ == "__main__":
+    asyncio.run(main(sys.argv[1] if len(sys.argv) > 1 else "llm"))
