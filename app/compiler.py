@@ -308,6 +308,17 @@ async def _compile_llm(text, deadline):
         return await _compile_one(text, models[0], deadline)
     if len(good) == 1 or all(_canon(g) == _canon(good[0]) for g in good):
         return good[0]
+    # the deterministic parser breaks the tie when it agrees with one model
+    try:
+        p = rule_parser.parse_rule(text)
+        if p is not None:
+            p = normalize(p)
+            for g in good:
+                if _canon(g) == _canon(p):
+                    log.info("parser broke the tie")
+                    return g
+    except Exception:
+        pass
     try:
         return await _arbitrate(text, good, models[-1], deadline)
     except Exception as e:

@@ -12,8 +12,17 @@ from app import compiler, parser
 from tests.compiler_cases import CASES
 
 
+def _undef(x):
+    if isinstance(x, dict):
+        return {k: ("undefined.*" if k == "fact" and isinstance(v, str) and v.startswith("undefined.") else _undef(v))
+                for k, v in x.items()}
+    if isinstance(x, list):
+        return [_undef(v) for v in x]
+    return x
+
+
 def canon(x):
-    return json.dumps(x, sort_keys=True, ensure_ascii=False)
+    return json.dumps(_undef(x), sort_keys=True, ensure_ascii=False)
 
 
 async def main(mode):

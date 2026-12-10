@@ -1,8 +1,551 @@
-"""Deterministic fallback parser (used only when the LLM is unavailable).
+"""Deterministic fallback parser for the desk's spoken rules (Rule Language §1.7).
 
-Filled in below; returns None when it cannot confidently parse a text.
+Used only when the LLM is unavailable or fails.  It relies on the published
+conventions: fixed outcome words, fixed boundary words, quoted open values,
+explicit grouping words, and features described by what/which/key/window.
+Returns a compiled rule dict, or None if any part cannot be understood.
 """
+import re
+
+from .keywords import FEATURES, OUT
+
+NUM = r"(-?\d+)"
+
+
+class ParseError(Exception):
+    pass
+
+
+# ----------------------------------------------------------------- outcome
+
+REASON_WORDS = [
+    ("account takeover", "ACCOUNT_TAKEOVER"),
+    ("mule activity", "MULE_ACTIVITY"),
+    ("social engineering scam", "SOCIAL_ENGINEERING_SCAM"),
+    ("card testing", "CARD_TESTING"),
+    ("dormant reactivation", "DORMANT_REACTIVATION"),
+    ("no fraud reason", "NONE"),
+]
+
+OUTCOME_PATTERNS = [
+    r"(?:,\s*)?(?:and\s+)?(?:then\s+)?\b(?:approve|hold|decline)\s+it\b(?:\s+for\s+the\s+analysts)?"
+    r"(?:\s*,?\s*(?:as\s+(?:an?\s+)?(?:account takeover|mule activity|social engineering scam|card testing|dormant reactivation)|with\s+no\s+fraud\s+reason))?",
+    r"(?:,\s*)?(?:and\s+)?\bfreeze\s+the\s+account\b",
+    r"(?:,\s*)?(?:and\s+)?(?:then\s+)?\b(?:do\s*n[o']t|do not|never)\s+check\s+any\s+further\s+rules\b",
+    r"(?:,\s*)?(?:and\s+)?(?:then\s+)?\bkeep\s+checking\s+the\s+rest\b",
+    r"\bonce\s+(?:that|this|it)\s+matches\s*,?",
+    r"\bif\s+(?:that|this|it)\s+matches\s*,?",
+]
+
+
+def parse_outcome(text):
+    low = text.lower()
+    m = re.search(r"\b(approve|hold|decline)\s+it\b", low)
+    if not m:
+        raise ParseError("no decision")
+    decision = m.group(1).upper()
+    reason = None
+    for w, code in REASON_WORDS:
+        if re.search(r"\bas\s+(?:an?\s+)?" + w + r"\b", low) or (code == "NONE" and w in low):
+            reason = code
+            break
+    if reason is None:
+        raise ParseError("no reason")
+    freeze = "freeze the account" in low and decision == "DECLINE"
+    if re.search(r"further\s+rules", low):
+        stop = True
+    elif re.search(r"checking\s+the\s+rest|check(?:ing)?\s+the\s+rest", low):
+        stop = False
+    else:
+        raise ParseError("no stop flag")
+    return {"decision": decision, "reason": reason, "freeze": freeze}, stop
+
+
+def strip_outcome(text):
+    s = text
+    for p in OUTCOME_PATTERNS:
+        s = re.sub(p, " ", s, flags=re.I)
+    return s
+
+
+# --------------------------------------------------------------- tokenising
+
+OUTKIND_RE = re.compile(
+    r"\(\s*(?:an?\s+)?transfers?\s*,\s*(?:an?\s+)?mfs\s+cash-?outs?\s*,\s*(?:an?\s+)?card\s+payments?\s*,?\s*or\s+(?:an?\s+)?bill\s+payments?\s*\)",
+    re.I)
+
+
+def protect(text):
+    """Replace quoted strings with placeholders; return (text, values)."""
+    vals = []
+
+    def rep(m):
+        vals.append(m.group(1))
+        return f" QSTR{len(vals) - 1} "
+    t = re.sub(r"[\"“”]([^\"“”]*)[\"“”]", rep, text)
+    t = OUTKIND_RE.sub(" OUTKINDS ", t)
+    return t, vals
+
+
+def clean(s):
+    s = re.sub(r"\s+", " ", s).strip(" ,.;:")
+    s = re.sub(r"^(?:and|then|if|when|that|so|also)\s+", "", s, flags=re.I)
+    s = re.sub(r"^(?:and|then|if|when|that|so|also)\s+", "", s, flags=re.I)
+    return s.strip(" ,.;:")
+
+
+# ---------------------------------------------------------------- grouping
+
+def split_list(s):
+    """Split 'A, B, and C' / 'A; B; C' / 'A, B or C' at top level."""
+    parts = re.split(r"\s*;\s*|\s*,\s*(?:and|or)\s+|\s*,\s*|\s+(?:and|or)\s+(?=(?:the|it|its|this|their|his|her|a|an|whether|either|both|it's)\b)", s)
+    return [clean(p) for p in parts if clean(p)]
+
+
+def parse_cond(s, vals):
+    s = clean(s)
+    low = s.lower()
+    if not s:
+        raise ParseError("empty condition")
+    # empty groups
+    if re.search(r"all of an empty list of conditions", low):
+        return {"all": []}
+    if re.search(r"any (?:one )?of an empty list of conditions", low):
+        return {"any": []}
+    # not
+    m = re.match(r"(?:it\s+is|it's)\s+not\s+the\s+case\s+that\s+(.*)$", s, re.I)
+    if m:
+        return {"not": parse_cond(m.group(1), vals)}
+    # explicit list groups
+    m = re.match(r"(?:.*?\b)?(?:all of these|all of the following|(?:two|three|four|five|six|\d+) things(?: come together| hold| are true)?)\s*:\s*(.*)$", s, re.I)
+    if m:
+        return {"all": [parse_cond(p, vals) for p in split_items(m.group(1))]}
+    m = re.match(r"(?:.*?\b)?(?:any one of these|any of these conditions|at least one of these|any one of the following)\s*:\s*(.*)$", s, re.I)
+    if m:
+        return {"any": [parse_cond(p, vals) for p in split_items(m.group(1))]}
+    # "A, B, and on top of both of those either C or D"
+    m = re.match(r"(.*?)\s*,?\s*(?:and\s+)?on top of (?:both of )?(?:those|that|these)\s*,?\s*(.*)$", s, re.I)
+    if m:
+        left = parse_cond(m.group(1), vals)
+        right = parse_cond(m.group(2), vals)
+        items = left["all"] if "all" in left else [left]
+        return {"all": items + [right]}
+    m = re.match(r"either\s+(.*?)\s*,?\s+or\s+(?!more\b|less\b|fewer\b)(.*)$", s, re.I)
+    if m and not re.search(r"\b(?:both|either)\b", m.group(1), re.I):
+        return {"any": [parse_cond(m.group(1), vals), parse_cond(m.group(2), vals)]}
+    m = re.match(r"both\s+(.*?)\s*,?\s+and\s+(.*)$", s, re.I)
+    if m and not re.search(r"\b(?:both|either)\b", m.group(1), re.I):
+        return {"all": [parse_cond(m.group(1), vals), parse_cond(m.group(2), vals)]}
+    # top-level conjunction "A, and B, and either C or D"
+    parts = split_top_and(s)
+    if len(parts) > 1:
+        return {"all": [parse_cond(p, vals) for p in parts]}
+    return parse_leaf(s, vals)
+
+
+def split_items(s):
+    parts = re.split(r"\s*;\s*|\s*,\s*(?:and|or)\s+|\s*,\s+(?=(?:the|it|its|this|their|a|an|whether|either|both|it's|they|he|she)\b)", s)
+    return [clean(p) for p in parts if clean(p)]
+
+
+def split_top_and(s):
+    """Split on ' and ' / ', and ' outside either/both constructs."""
+    tokens = re.split(r"(\s*,\s*and\s+|\s+and\s+|\s*,\s+(?=(?:either|both|it's|it is|the|their|this)\b))", s)
+    parts, cur, depth = [], "", 0
+    for i, tok in enumerate(tokens):
+        if i % 2 == 1:
+            # separator
+            if depth == 0 and cur.strip():
+                parts.append(cur)
+                cur = ""
+            else:
+                cur += tok
+            continue
+        low = tok.lower()
+        if re.search(r"\b(?:either|both)\b", low):
+            depth = 1
+        cur += tok
+        if depth and re.search(r"\bor\b(?!\s+(?:more|less|fewer)\b)", low) and "either" in cur.lower():
+            depth = 0
+    if cur.strip():
+        parts.append(cur)
+    parts = [clean(p) for p in parts if clean(p)]
+    return parts
+
+
+# ------------------------------------------------------------------- leaves
+
+ENUM_WORDS = [
+    (r"\belderly\b", "event.customer.segment", "ELDERLY"),
+    (r"\bstudents?\b", "event.customer.segment", "STUDENT"),
+    (r"\bsalaried\b", "event.customer.segment", "SALARIED"),
+    (r"\bbusiness (?:customers?|segment)\b", "event.customer.segment", "BUSINESS"),
+    (r"\bexpat famil", "event.customer.segment", "EXPAT_FAMILY"),
+    (r"\bgeneral (?:customers?|segment)\b", "event.customer.segment", "GENERAL"),
+]
+AGE_WORDS = [(r"60 or more|60\+|over 60|60 and (?:over|above)|aged 60", "60+"),
+             (r"46\s*(?:-|to)\s*59", "46-59"), (r"36\s*(?:-|to)\s*45", "36-45"),
+             (r"26\s*(?:-|to)\s*35", "26-35"), (r"18\s*(?:-|to)\s*25", "18-25")]
+RAILS = ["NPSB", "BEFTN", "RTGS", "INTERNAL"]
+
+
+def parse_value_list(s, vals):
+    items = []
+    for m in re.finditer(r"QSTR(\d+)|(-?\d+)|\b(true|false|null)\b|\b([A-Z][A-Z0-9_+-]{1,})\b", s):
+        if m.group(1) is not None:
+            items.append(vals[int(m.group(1))])
+        elif m.group(2) is not None:
+            items.append(int(m.group(2)))
+        elif m.group(3) is not None:
+            items.append({"true": True, "false": False, "null": None}[m.group(3)])
+        elif m.group(4) and m.group(4) not in ("OUTKINDS",):
+            items.append(m.group(4))
+    return items
+
+
+def typed_value(s, vals):
+    """Value after an equality word, honouring explicitly named types."""
+    s = s.strip()
+    m = re.match(r"the\s+number\s+" + NUM, s, re.I)
+    if m:
+        return int(m.group(1))
+    m = re.match(r"the\s+string\s+QSTR(\d+)", s, re.I)
+    if m:
+        return vals[int(m.group(1))]
+    m = re.match(r"QSTR(\d+)", s)
+    if m:
+        return vals[int(m.group(1))]
+    m = re.match(r"(true|false|null)\b", s, re.I)
+    if m:
+        return {"true": True, "false": False, "null": None}[m.group(1).lower()]
+    m = re.match(NUM, s)
+    if m:
+        return int(m.group(1))
+    m = re.match(r"([A-Z][A-Z0-9_+-]+)\b", s)
+    if m:
+        return m.group(1)
+    raise ParseError(f"no value in {s!r}")
+
+
+def parse_leaf(s, vals):
+    low = s.lower()
+    if re.search(r"\baged\b|\bage band\b", low):
+        for pat, av in AGE_WORDS:
+            if re.search(pat, low):
+                conds = []
+                f, v = plain_enum(re.sub(r"aged.*$", "", low))
+                if f is not None and f != "event.customer.age_band":
+                    conds.append({"fact": f, "op": "eq", "value": v})
+                conds.append({"fact": "event.customer.age_band", "op": "eq", "value": av})
+                return conds[0] if len(conds) == 1 else {"all": conds}
+    # operator detection
+    op = value = None
+    subj = s
+    m = re.search(r"\bis\s+missing\s+or\s+null\b", low)
+    if m:
+        op, value, subj = "is_missing", None, s[:m.start()]
+    if op is None:
+        m = re.search(r"\bcontains\s+any\s+of\s+(?:these|the following)(?:\s+words)?\s*,?\s*(?:ignoring\s+case)?\s*:?\s*(.*)$", s, re.I)
+        if m:
+            op, value, subj = "contains_any", [v for v in parse_value_list(m.group(1), vals) if isinstance(v, str)], s[:m.start()]
+        elif re.search(r"contains any of an empty list", low):
+            op, value, subj = "contains_any", [], s[:low.find("contains any")]
+    if op is None:
+        m = re.search(r"\bis\s+(none|one)\s+of\s+(?:these|the following)?\s*:?\s*(.*)$", s, re.I)
+        if m:
+            op = "not_in" if m.group(1).lower() == "none" else "in"
+            rest = m.group(2)
+            value = [] if re.search(r"empty list", rest, re.I) else parse_value_list(rest, vals)
+            subj = s[:m.start()]
+        elif re.search(r"\bis\s+(?:none|one)\s+of\s+an\s+empty\s+list", low):
+            op = "not_in" if "none of" in low else "in"
+            value, subj = [], s[:re.search(r"\bis\s+(?:none|one)\s+of", low).start()]
+    if op is None:
+        m = re.search(r"\b(?:is\s+not\s+equal\s+to|is\s+something\s+other\s+than|does\s+not\s+equal)\s+(.*)$", s, re.I)
+        if m:
+            op, value, subj = "neq", typed_value(m.group(1), vals), s[:m.start()]
+    if op is None:
+        for pat, o in ((NUM + r"\s*(?:taka\s+|minutes?\s+|days?\s+|times\s+|percent\s+)?(?:ago\s+)?or\s+more", "gte"),
+                       (r"at\s+least\s+" + NUM, "gte"),
+                       (NUM + r"\s*(?:taka\s+|minutes?\s+|days?\s+|times\s+|percent\s+)?(?:ago\s+)?or\s+(?:less|fewer)", "lte"),
+                       (r"no\s+more\s+than\s+" + NUM, "lte"),
+                       (r"more\s+than\s+" + NUM, "gt"),
+                       (r"less\s+than\s+" + NUM, "lt"), (r"fewer\s+than\s+" + NUM, "lt")):
+            m = re.search(pat, s, re.I)
+            if m:
+                op, value = o, int(m.group(1))
+                subj = s[:m.start()] + " NUMBER " + s[m.end():]
+                break
+    if op is None:
+        m = re.search(r"\b(?i:equals|is\s+equal\s+to|is\s+exactly|is)\s+((?i:the\s+(?:number|string)\s+)?(?:QSTR\d+|-?\d+(?![\d-])|(?i:true|false|null)\b|[A-Z][A-Z0-9_+-]+\b))", s)
+        if m:
+            op, value, subj = "eq", typed_value(m.group(1), vals), s[:m.start()] + " " + s[m.end():]
+    if op is None:
+        f, v = plain_enum(low)
+        age = None
+        if re.search(r"\baged\b", low):
+            for pat, av in AGE_WORDS:
+                if re.search(pat, low):
+                    age = av
+                    break
+        if f is not None and age is not None and f != "event.customer.age_band":
+            return {"all": [{"fact": f, "op": "eq", "value": v},
+                            {"fact": "event.customer.age_band", "op": "eq", "value": age}]}
+        if f is not None and not re.search(r"home|never|fraudster|beneficiary", low):
+            return {"fact": f, "op": "eq", "value": v}
+    elif op in ("gte", "gt", "lte", "lt") and re.search(r"\baged\b", low) and re.search(r"elderly|student|salaried|business|expat|general", low):
+        pass
+    fact = identify_fact(subj, low, op, value)
+    if fact is None and op is not None:
+        name = re.sub(r"[^a-z0-9]+", "_", subj.lower().replace("number", "")).strip("_")[:40] or "fact"
+        fact = "undefined." + name
+    if fact is None:
+        # enum words in plain language ("elderly customers", "sent by RTGS", "online")
+        f, v = plain_enum(low)
+        if f is None:
+            raise ParseError(f"cannot identify fact in {s!r}")
+        return {"fact": f, "op": "eq", "value": v}
+    if isinstance(fact, dict):
+        return fact
+    if op is None:
+        raise ParseError(f"no operator in {s!r}")
+    return {"fact": fact, "op": op, "value": value}
+
+
+def plain_enum(low):
+    for pat, f, v in ENUM_WORDS:
+        if re.search(pat, low):
+            return f, v
+    if re.search(r"\baged\b|\bage band\b", low):
+        for pat, v in AGE_WORDS:
+            if re.search(pat, low):
+                return "event.customer.age_band", v
+    for r in RAILS:
+        if re.search(r"\b" + r.lower() + r"\b", low):
+            return "event.rail", r
+    if re.search(r"\bonline\b", low):
+        return "event.entry_mode", "ONLINE"
+    if re.search(r"point of sale|\bpos\b", low):
+        return "event.entry_mode", "POS"
+    return None, None
+
+
+def _kinds(low):
+    k = set()
+    if "outkinds" in low or "outgoing payment" in low:
+        k |= set(OUT)
+    if re.search(r"\btransfers?\b", low) and "outgoing" not in low:
+        k.add("TRANSFER")
+    if re.search(r"cash-?outs?", low) and "outgoing" not in low:
+        k.add("MFS_CASHOUT")
+    if re.search(r"card payments?|card transactions?|card purchases?|times the card|card was used|card has (?:made|been used)", low) and "outgoing" not in low:
+        k.add("CARD_TXN")
+    if re.search(r"bill payments?|bills? paid|paid \d* ?bills?", low) and "outgoing" not in low:
+        k.add("BILL_PAY")
+    if re.search(r"log ?ins?\b|logged in|log in", low):
+        k.add("LOGIN")
+    return k
+
+
+def _key(low, kinds):
+    if re.search(r"same card|this card|the card\b", low):
+        return "card"
+    if re.search(r"same device|this device|the device\b", low):
+        return "device"
+    if re.search(r"same payee|this payee|the payee|to the same (?:payee )?account|payee account", low):
+        return "payee"
+    if re.search(r"same customer|the customer|this customer|they\b|their\b", low) and not re.search(r"same account|this account|the account\b", low):
+        return "customer"
+    if re.search(r"same account|this account|the account\b|from the account", low):
+        return "account"
+    return None
+
+
+def identify_feature(low):
+    win = re.search(r"(?:in|within|during)\s+the\s+(?:last\s+)?(\d+)\s+minutes", low)
+    window = int(win.group(1)) if win else None
+    inc = bool(re.search(r"including this one|counting this one|this one (?:too|also|included)|this one counts|current (?:one|event) (?:also )?counts|also counts|including the current", low))
+    kinds = _kinds(low)
+    if re.search(r"different (?:mfs )?agents?", low):
+        kind, field = "distinct", "agent_id"
+    elif re.search(r"different (?:sending |sender )?accounts?|different senders?|different payers?", low):
+        kind, field = "distinct", "account_id"
+    elif re.search(r"different (?:customers|people)", low):
+        kind, field = "distinct", "customer.id"
+    elif re.search(r"different devices", low):
+        kind, field = "distinct", "device_id"
+    elif re.search(r"\b(?:largest|biggest|highest|maximum|max)\b", low):
+        kind, field = "max", "amount"
+    elif re.search(r"\b(?:sum|total)\b", low):
+        kind, field = "sum", "amount"
+    elif re.search(r"minutes? (?:since|ago|have passed|has passed|had passed)|since the (?:customer's )?(?:latest|last)", low) and window is None:
+        kind, field = "mins_since", None
+    elif re.search(r"\bmemo\b", low) and re.search(r"latest|last|previous", low):
+        kind, field = "latest", "memo"
+    elif re.search(r"reset method|method of the (?:latest|last)|how .* password was reset", low) and re.search(r"latest|last|previous", low):
+        kind, field = "latest", "method"
+    elif re.search(r"new device of|device .* changed to|new device id|device they (?:last )?(?:moved|changed) to", low):
+        kind, field = "latest", "new_device_id"
+    else:
+        kind, field = "count", None
+    if kind == "mins_since" or (kind == "latest"):
+        if "sim" in low:
+            kinds = {"SIM_SWAP"}
+        elif re.search(r"device change|changed (?:their )?device|moved the account", low) and kind == "mins_since":
+            kinds = {"DEVICE_CHANGE"}
+        elif "password" in low or "reset" in low:
+            kinds = {"PASSWORD_RESET"}
+        elif kind == "latest" and field == "new_device_id":
+            kinds = {"DEVICE_CHANGE"}
+    filt = None
+    if "LOGIN" in kinds or re.search(r"failed to log in|failed login", low):
+        if re.search(r"fail", low):
+            filt = "false"
+            kinds = {"LOGIN"} if kind != "sum" else kinds | {"LOGIN"}
+        elif re.search(r"successful|succeeded|logged in successfully", low):
+            filt = "true"
+    if re.search(r"(?:at least|or more).*10000|10000 (?:taka )?or more", low):
+        filt = "big"
+    if re.search(r"100 (?:taka )?or less|at most 100|no more than 100", low):
+        filt = "small"
+    if re.search(r"never paid before|new payees?|payees? .* never", low):
+        filt = "new"
+    key = _key(low, kinds)
+    if key is None:
+        key = "account" if kinds & set(OUT) else "customer"
+    for name, spec in FEATURES.items():
+        if spec["kind"] != kind or spec["window"] != window or spec["types"] != kinds:
+            continue
+        if spec["key"] != key:
+            continue
+        if spec["field"] and field and spec["field"] != field:
+            continue
+        if spec["window"] is not None and spec["kind"] in ("count", "distinct", "sum", "max") and spec["inc"] != inc:
+            continue
+        sf = spec["filter"]
+        sfn = getattr(sf, "__name__", "") if sf else ""
+        want = {"false": "_is_false", "true": "_is_true", "new": "_payee_new"}.get(filt, "")
+        if filt in ("big", "small"):
+            if not sf or sfn != "f":
+                continue
+            probe = {"amount": 10000 if filt == "big" else 100}
+            if not sf(probe):
+                continue
+            probe2 = {"amount": 9999 if filt == "big" else 101}
+            if sf(probe2):
+                continue
+        elif want != sfn and not (not want and not sf):
+            continue
+        return name
+    return None
+
+
+def identify_fact(subj, full_low, op, value):
+    low = subj.lower()
+    lowall = full_low
+    # built-ins and simple fields first
+    if re.search(r"never (?:paid|sent money to|transferred to)|new payee|payee .* is new|payee is new", lowall):
+        if op is None:
+            return {"fact": "counterparty.is_new", "op": "eq", "value": True}
+        return "counterparty.is_new"
+    if re.search(r"confirmed .* (?:fraudster|fraud)|fraudster", lowall):
+        if op is None:
+            return {"fact": "counterparty.confirmed_fraud", "op": "eq", "value": True}
+        return "counterparty.confirmed_fraud"
+    if re.search(r"added .* (?:as a )?beneficiary|beneficiary .* added", lowall) and re.search(r"minutes", lowall):
+        return "counterparty.mins_since_beneficiary_add"
+    if re.search(r"first paid|first sent|first transferred", lowall) and re.search(r"days", lowall):
+        return "counterparty.first_seen_days"
+    if re.search(r"percent|percentage|% of", lowall) and re.search(r"average monthly", lowall):
+        return "txn.amount_pct_of_monthly_avg"
+    if re.search(r"\bhome\b", lowall) and re.search(r"place|city|district|geo|where", lowall) and not re.search(r"is QSTR|one of", low):
+        if op is None:
+            neg = bool(re.search(r"not (?:at|in|from) (?:the customer's |their )?home|away from home|outside", lowall))
+            return {"fact": "txn.geo_is_home", "op": "eq", "value": not neg}
+        return "txn.geo_is_home"
+    if re.search(r"\bhour\b|o'clock", lowall):
+        return "txn.hour"
+    if re.search(r"(?:available )?balance|could still spend", lowall):
+        return "account.balance"
+    # features (history)
+    if re.search(r"minutes before|minutes ago|minutes since|since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
+        f = identify_feature(lowall)
+        if f:
+            return f
+        if re.search(r"minutes before|number of|times|different|sum|total|largest|already", lowall):
+            name = re.sub(r"[^a-z0-9]+", "_", low).strip("_")[:40] or "feature"
+            return "undefined." + name
+    # event fields
+    table = [
+        (r"memo", "event.memo"),
+        (r"merchant'?s? category|category of the merchant|merchant category", "event.merchant.category"),
+        (r"merchant'?s? country|country of the merchant", "event.merchant.country"),
+        (r"merchant", "event.merchant.id"),
+        (r"biller|kind of bill|bill (?:is )?for|bill category", "event.biller_category"),
+        (r"source country|came from|sent from|country (?:it|the remittance)", "event.source_country"),
+        (r"paid the salary|salary source|employer", "event.source"),
+        (r"agent", "event.agent_id"),
+        (r"payee'?s? bank|bank of the payee", "event.counterparty.bank"),
+        (r"payee'?s? name|name of the payee", "event.counterparty.name"),
+        (r"payee'?s? account|account of the payee|payee account", "event.counterparty.account_id"),
+        (r"beneficiary'?s? bank", "event.beneficiary.bank"),
+        (r"beneficiary'?s? name", "event.beneficiary.name"),
+        (r"beneficiary", "event.beneficiary.account_id"),
+        (r"reset method|password was reset|method", "event.method"),
+        (r"card", "event.card_id"),
+        (r"entry mode|how the card was used", "event.entry_mode"),
+        (r"rail|sent by|sent over|sent via", "event.rail"),
+        (r"old device", "event.old_device_id"),
+        (r"new device", "event.new_device_id"),
+        (r"device", "event.device_id"),
+        (r"account (?:was )?opened|account age|age of the account|days since the account", "event.customer.account_age_days"),
+        (r"last active|inactive|dormant for", "event.customer.last_active_days"),
+        (r"average monthly", "event.customer.avg_monthly_out"),
+        (r"home (?:place|city|district)|usual (?:city|place)", "event.customer.home_geo"),
+        (r"segment", "event.customer.segment"),
+        (r"age band|age group", "event.customer.age_band"),
+        (r"customer id|customer's id", "event.customer.id"),
+        (r"where .* made|place|city|district|location|geo", "event.geo"),
+        (r"login (?:succeeded|worked|was successful)|whether the login", "event.success"),
+        (r"verdict", "event.verdict"),
+        (r"amount|taka", "event.amount"),
+        (r"event type|kind of event|type of event", "event.type"),
+    ]
+    for pat, f in table:
+        if re.search(pat, low):
+            return f
+    return None
+
+
+def flatten(c):
+    """Merge nested all-in-all / any-in-any groups (same meaning, canonical shape)."""
+    if not isinstance(c, dict):
+        return c
+    for k in ("all", "any"):
+        if k in c:
+            out = []
+            for x in c[k]:
+                x = flatten(x)
+                if isinstance(x, dict) and set(x) == {k}:
+                    out.extend(x[k])
+                else:
+                    out.append(x)
+            return {k: out}
+    if "not" in c:
+        return {"not": flatten(c["not"])}
+    return c
 
 
 def parse_rule(text):
-    return None
+    try:
+        then, stop = parse_outcome(text)
+        cond_text = strip_outcome(text)
+        cond_text, vals = protect(cond_text)
+        cond_text = re.sub(r"\b(?:when|if)\b", " ", cond_text, count=1, flags=re.I)
+        cond_text = re.sub(r"\s+", " ", cond_text)
+        when = flatten(parse_cond(cond_text, vals))
+        return {"when": when, "then": then, "stop": stop}
+    except ParseError:
+        return None
+    except Exception:
+        return None
