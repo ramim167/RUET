@@ -75,6 +75,21 @@ class GeneratedGroupingTests(unittest.TestCase):
                 rule = parse_rule('If '+condition+', hold it as mule activity and keep checking the rest.')
                 self.assertEqual(rule['when'], {'fact': fact, 'op': 'eq', 'value': value})
 
+    def test_filtered_feature_threshold_is_not_its_filter(self):
+        for condition, fact, op, value in (
+            ('the number of earlier transfers or MFS cash-outs of the same device whose amount '
+             'is at least 10000 in the 60 minutes before this event is at least 2',
+             'f.dev_big_60m', 'gte', 2),
+            ('the number of earlier card payments of the same card whose amount is 100 Taka '
+             'or less in the 10 minutes before this event is less than 3',
+             'f.small_card_10m', 'lt', 3),
+            ('the customer is not equal to elderly customers', 'event.customer.segment', 'neq', 'ELDERLY'),
+            ('the age band is not equal to 18-25', 'event.customer.age_band', 'neq', '18-25'),
+        ):
+            with self.subTest(condition=condition):
+                rule = parse_rule('If '+condition+', hold it as mule activity and keep checking the rest.')
+                self.assertEqual(rule['when'], {'fact': fact, 'op': op, 'value': value})
+
 
 if __name__ == '__main__':
     unittest.main()

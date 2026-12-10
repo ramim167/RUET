@@ -287,12 +287,23 @@ def typed_value(s, vals):
     m = re.match(r"(true|false|null)\b", s, re.I)
     if m:
         return {"true": True, "false": False, "null": None}[m.group(1).lower()]
+    m = re.match(r'(18-25|26-35|36-45|46-59|60\+)(?:\s|$)', s)
+    if m:
+        return m.group(1)
     m = re.match(NUM, s)
     if m:
         return int(m.group(1))
     m = re.match(r"([A-Z][A-Z0-9_+-]+)\b", s)
     if m:
         return m.group(1)
+    low = re.sub(r'^an?\s+', '', s.lower())
+    if low in EVENT_TYPE_NAMES:
+        return EVENT_TYPE_NAMES[low]
+    fact, value = plain_enum(low)
+    if fact is not None:
+        return value
+    if low in ('fraud', 'legit'):
+        return low.upper()
     raise ParseError(f"no value in {s!r}")
 
 
@@ -300,13 +311,14 @@ def parse_leaf(s, vals):
     low = s.lower()
     # Only an explicit event-type statement adds an event.type condition.
     type_match = re.fullmatch(
-        r"(?:(?:the|this) )?(?:event|event type|kind of event|type of event) "
+        r"(?:(?:the|this) )?(?:event|event type|kind of (?:the )?event|type of (?:the )?event) "
         r"(is not equal to|is something other than|is equal to|equals|is|was) "
         r"(?:an? )?(.+)", low)
     if type_match and type_match.group(2) in EVENT_TYPE_NAMES:
         op = 'neq' if type_match.group(1) in ('is not equal to', 'is something other than') else 'eq'
         return {'fact': 'event.type', 'op': op, 'value': EVENT_TYPE_NAMES[type_match.group(2)]}
-    if re.search(r"\baged\b|\bage band\b", low):
+    if re.search(r"\baged\b|\bage (?:band|group)\b", low) and not re.search(
+            r'is not equal to|is something other than|is (?:one|none) of|is missing or null', low):
         for pat, av in AGE_WORDS:
             if re.search(pat, low):
                 conds = []
@@ -343,13 +355,20 @@ def parse_leaf(s, vals):
         if m:
             op, value, subj = "neq", typed_value(m.group(1), vals), s[:m.start()]
     if op is None:
+        # A feature's fixed filter is not the comparison of its resulting value.
+        # Keep offsets stable so the subject still refers to the original text.
+        scan = re.sub(
+            r'\b(?:whose|with)\s+(?:event\.)?amounts?\s+(?:is\s+)?'
+            r'(?:(?:at least|at most|no more than|more than|less than)\s+-?\d+|'
+            r'-?\d+\s*(?:Taka\s+)?or\s+(?:more|less))',
+            lambda m: ' ' * len(m.group()), s, flags=re.I)
         for pat, o in ((NUM + r"\s*(?:taka\s+|minutes?\s+|days?\s+|times\s+|percent\s+)?(?:ago\s+)?or\s+more", "gte"),
                        (r"at\s+least\s+" + NUM, "gte"),
                        (NUM + r"\s*(?:taka\s+|minutes?\s+|days?\s+|times\s+|percent\s+)?(?:ago\s+)?or\s+(?:less|fewer)", "lte"),
                        (r"no\s+more\s+than\s+" + NUM, "lte"),
                        (r"more\s+than\s+" + NUM, "gt"),
                        (r"less\s+than\s+" + NUM, "lt"), (r"fewer\s+than\s+" + NUM, "lt")):
-            m = re.search(pat, s, re.I)
+            m = re.search(pat, scan, re.I)
             if m:
                 op, value = o, int(m.group(1))
                 subj = s[:m.start()] + " NUMBER " + s[m.end():]
@@ -379,6 +398,10 @@ def parse_leaf(s, vals):
     elif op in ("gte", "gt", "lte", "lt") and re.search(r"\baged\b", low) and re.search(r"elderly|student|salaried|business|expat|general", low):
         pass
     fact = identify_fact(subj, low, op, value)
+    if fact is None and op in ('eq', 'neq'):
+        enum_fact, _ = plain_enum(low)
+        if enum_fact is not None:
+            fact = enum_fact
     if fact is None and op is not None:
         name = re.sub(r"[^a-z0-9]+", "_", subj.lower().replace("number", "")).strip("_")[:40] or "fact"
         fact = "undefined." + name
@@ -399,7 +422,7 @@ def plain_enum(low):
     for pat, f, v in ENUM_WORDS:
         if re.search(pat, low):
             return f, v
-    if re.search(r"\baged\b|\bage band\b", low):
+    if re.search(r"\baged\b|\bage (?:band|group)\b", low):
         for pat, v in AGE_WORDS:
             if re.search(pat, low):
                 return "event.customer.age_band", v
@@ -542,7 +565,7 @@ def identify_fact(subj, full_low, op, value):
         return "counterparty.first_seen_days"
     if re.search(r"percent|percentage|% of", lowall) and re.search(r"average monthly", lowall):
         return "txn.amount_pct_of_monthly_avg"
-    if re.search(r"customer'?s? home (?:place|city|district)|their home (?:place|city|district)|usual (?:city|place)", low) \
+    if re.search(r"customer'?s? home (?:place|city|district)|their home (?:place|city|district)|usual (?:city|place|district)", low) \
             and op in ("eq", "neq", "in", "not_in", "contains_any", "is_missing") and not isinstance(value, bool):
         return "event.customer.home_geo"
     if re.search(r"\bhome\b", lowall) and re.search(r"place|city|district|geo|where", lowall) and not re.search(r"is QSTR|one of", low):
@@ -558,6 +581,10 @@ def identify_fact(subj, full_low, op, value):
         return "f.last_reset_method"
     if re.search(r"new device of (?:the|their|that) (?:latest|last)|device .* (?:latest|last) device change", low):
         return "f.new_device"
+    if re.search(r'account (?:was )?opened|account age|age of the account|days since the account', low):
+        return 'event.customer.account_age_days'
+    if re.search(r'last active|inactive|dormant for', low):
+        return 'event.customer.last_active_days'
     # features (history)
     if re.search(r"minutes before|minutes ago|minutes since|since the|latest|last (?:transfer|memo|reset|device)|different|number of|times|sum|total|largest|biggest|highest|already (?:sent|made)", lowall):
         f = identify_feature(lowall)
@@ -576,6 +603,9 @@ def identify_fact(subj, full_low, op, value):
         (r"source country|came from|sent from|country (?:it|the remittance)", "event.source_country"),
         (r"paid the salary|salary source|employer", "event.source"),
         (r"agent", "event.agent_id"),
+        (r"saved payee'?s? bank|bank of the saved payee|beneficiary'?s? bank", "event.beneficiary.bank"),
+        (r"saved payee'?s? name|name of the saved payee|beneficiary'?s? name", "event.beneficiary.name"),
+        (r"saved payee'?s? account|account saved as a payee", "event.beneficiary.account_id"),
         (r"payee'?s? bank|bank of the payee", "event.counterparty.bank"),
         (r"payee'?s? name|name of the payee", "event.counterparty.name"),
         (r"date .* first paid|first paid .* date|first seen date", "event.counterparty.first_seen"),
@@ -587,8 +617,8 @@ def identify_fact(subj, full_low, op, value):
         (r"entry mode|how the card was used", "event.entry_mode"),
         (r"card", "event.card_id"),
         (r"rail|sent by|sent over|sent via", "event.rail"),
-        (r"old device", "event.old_device_id"),
-        (r"new device", "event.new_device_id"),
+        (r"old device|device before (?:the )?change", "event.old_device_id"),
+        (r"new device|device after (?:the )?change", "event.new_device_id"),
         (r"device", "event.device_id"),
         (r"account (?:was )?opened|account age|age of the account|days since the account", "event.customer.account_age_days"),
         (r"last active|inactive|dormant for", "event.customer.last_active_days"),
@@ -596,7 +626,7 @@ def identify_fact(subj, full_low, op, value):
         (r"home (?:place|city|district)|usual (?:city|place)", "event.customer.home_geo"),
         (r"segment", "event.customer.segment"),
         (r"age band|age group", "event.customer.age_band"),
-        (r"customer id|customer's id", "event.customer.id"),
+        (r"customer'?s? (?:id|identifier)|customer identifier", "event.customer.id"),
         (r"customer'?s? (?:own )?account(?: at (?:the|this) bank)?\s*$|"
          r"own account(?: at (?:the|this) bank)?\s*$|source account\s*$|account of the customer\s*$",
          "event.account_id"),
@@ -606,7 +636,7 @@ def identify_fact(subj, full_low, op, value):
         (r"verdict", "event.verdict"),
         (r"remittance(?!'?s? amount| amount)", "event.source_country"),
         (r"amount|taka", "event.amount"),
-        (r"event type|kind of event|type of event", "event.type"),
+        (r"event type|kind of (?:the )?event|type of (?:the )?event", "event.type"),
     ]
     for pat, f in table:
         if re.search(pat, low):
