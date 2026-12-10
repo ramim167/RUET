@@ -81,6 +81,20 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await n.post(dict(transfer, extra={"note": 2})), first)
         self.assertEqual((await n.post(n.transfer(3, 2, 1)))[1]["balance_after"], 98999)
 
+    async def test_extra_nested_fields_are_ignored_for_retries(self):
+        n = Night(self.client, ruleset())
+        start = n.start_event()
+        first = await n.post(start)
+        changed_config = dict(start["config"], extra=True)
+        changed_config["accounts"] = [dict(account, extra=True) for account in n.accounts]
+        self.assertEqual(await n.post(dict(start, config=changed_config)), first)
+        transfer = n.transfer(2, 1, 1000)
+        first = await n.post(transfer)
+        self.assertEqual(await n.post(dict(transfer, customer=dict(CUST, extra=True),
+                                          counterparty=dict(transfer["counterparty"], extra=True))), first)
+        self.assertEqual(await n.post(dict(transfer, counterparty=dict(transfer["counterparty"], name="Other"))),
+                         (409, {"error": "PAYLOAD_MISMATCH"}))
+
     async def test_login_extra_amount_does_not_enter_history_totals(self):
         rs = ruleset()
         rs["rules"].append({

@@ -38,13 +38,33 @@ EVENT_PAYLOAD_FIELDS = {
     "SIM_SWAP": {"customer"},
     "TRANSFER": MONEY_FIELDS | {"rail", "device_id", "geo", "counterparty", "memo"},
 }
+BLOCK_FIELDS = {
+    "customer": {"id", "segment", "age_band", "account_age_days", "last_active_days",
+                 "avg_monthly_out", "home_geo"},
+    "beneficiary": {"account_id", "bank", "name"},
+    "counterparty": {"account_id", "bank", "name", "first_seen"},
+    "merchant": {"id", "category", "country"},
+    "config": {"night_start", "night_end", "hold_capacity_per_hour", "gap_timeout_ms",
+               "accounts", "rules"},
+}
+OPENING_ACCOUNT_FIELDS = {"account_id", "customer_id", "balance"}
+
+
+def _only_fields(obj, fields):
+    return {name: value for name, value in obj.items() if name in fields}
 
 
 def project_event(event):
     """Keep only the fields declared for this validated event by §7."""
     payload = EVENT_PAYLOAD_FIELDS[event["type"]]
-    return {name: value for name, value in event.items()
-            if name in ENVELOPE_FIELDS or name in payload}
+    projected = _only_fields(event, ENVELOPE_FIELDS | payload)
+    for name in BLOCK_FIELDS.keys() & projected.keys():
+        projected[name] = _only_fields(projected[name], BLOCK_FIELDS[name])
+    if "config" in projected:
+        config = projected["config"]
+        config["accounts"] = [_only_fields(account, OPENING_ACCOUNT_FIELDS)
+                              for account in config["accounts"]]
+    return projected
 
 
 class Invalid(Exception):
