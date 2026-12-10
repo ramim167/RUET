@@ -109,6 +109,8 @@ class Engine:
         if typ in MONEY_IN or typ in MONEY_OUT:
             if ev["account_id"] not in sess.balance:
                 return err(400, "UNKNOWN_ACCOUNT")
+            if sess.owner[ev["account_id"]] != ev["customer"]["id"]:
+                return err(400, "INVALID_FIELD")
             if typ == "TRANSFER" and ev.get("rail") == "INTERNAL":
                 if ev["counterparty"]["account_id"] not in sess.balance:
                     return err(400, "UNKNOWN_ACCOUNT")
