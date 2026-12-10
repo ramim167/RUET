@@ -18,6 +18,33 @@ def rule(when):
 
 
 class CompilerReliabilityTests(unittest.IsolatedAsyncioTestCase):
+    def test_type_guard_preserves_empty_membership_and_deliberate_type_mismatches(self):
+        for op, value in [('in', []), ('eq', None), ('eq', 1), ('eq', True), ('in', [None, 1])]:
+            with self.subTest(op=op, value=value):
+                condition = {'all': [{'fact': 'event.type', 'op': op, 'value': value},
+                                     {'fact': 'event.amount', 'op': 'gte', 'value': 1000}]}
+                original = rule(condition)
+                guarded = compiler._guard_event_type('The event type comparison is intentionally false.',
+                                                      copy.deepcopy(original))
+                self.assertEqual(guarded, original)
+
+    async def test_provider_errors_and_invalid_output_use_parser_fallback(self):
+        text = ('If the amount is at least 19437, hold it as mule activity '
+                'and keep checking the rest.')
+        for problem in ('rate_limit', 'unavailable', 'invalid_json'):
+            with self.subTest(problem=problem):
+                reply = ('not JSON' if problem == 'invalid_json' else None)
+                error = RuntimeError('LLM HTTP 429' if problem == 'rate_limit' else 'LLM HTTP 503')
+                with patch('app.compiler.llm_configured', return_value=True), \
+                     patch('app.compiler._llm_call', return_value=reply,
+                           side_effect=None if reply is not None else error), \
+                     patch('app.compiler.CACHE') as cache, \
+                     patch('app.compiler.LIMITER', compiler.RateLimiter(50)):
+                    result = await compiler._compile_uncached(text, 0.5)
+                self.assertIsNotNone(result)
+                self.assertEqual(result['when'], {'fact': 'event.amount', 'op': 'gte', 'value': 19437})
+                self.assertEqual(result['then']['decision'], 'HOLD')
+
     async def test_equivalent_ast_order_votes_together(self):
         a = {'fact': 'event.amount', 'op': 'gte', 'value': 1000}
         b = {'fact': 'event.rail', 'op': 'eq', 'value': 'RTGS'}

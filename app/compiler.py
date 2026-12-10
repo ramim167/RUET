@@ -255,6 +255,11 @@ def _guard_event_type(text, rule):
     for c in when["all"]:
         if isinstance(c, dict) and c.get("fact") == "event.type" and c.get("op") in ("eq", "in"):
             vals = c["value"] if isinstance(c.get("value"), list) else [c.get("value")]
+            if not vals or any(not isinstance(v, str) for v in vals):
+                # Empty membership and intentionally wrong JSON types are
+                # meaningful false conditions, not inferred event-type guards.
+                kept.append(c)
+                continue
             named = any(w in low for v in vals for w in TYPE_WORDS.get(v, [str(v).lower()]))
             if not named:
                 log.warning("dropping unstated event.type check %s", c)
