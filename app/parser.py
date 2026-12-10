@@ -15,7 +15,8 @@ RECENT = r"\b(?:most recent|latest|last|previous)\b"
 HISTORICAL_MEMO = rf"(?=.*\bmemo\b)(?=.*{RECENT})(?=.*\btransfers?\b)"
 HISTORY_WINDOW = re.compile(
     r"\b(?:in|within|during|over)\s+the\s+"
-    r"(?:(?:last|previous|preceding)\s+(\d+)\s+minutes\b|(\d+)\s+minutes\s+(?:before|preceding)\b)"
+    r"(?:(?:last|previous|preceding)\s+(\d+)\s+minutes\b|"
+    r"(\d+)\s+minutes\s+(?:immediately\s+)?(?:before|preceding)\b)"
 )
 ELAPSED = re.compile(r"\b(?:minutes? (?:since|ago|have passed|has passed|had passed|elapsed)|"
                      r"(?:time|minutes) (?:has |have |had )?(?:passed|elapsed) since|"
@@ -33,6 +34,16 @@ EVENT_AMOUNT_FILTER = re.compile(
 FAILED_LOGIN = re.compile(r"\b(?:fail(?:ed|ures?|ing)?|unsuccessful(?:ly)?|"
                           r"did not (?:succeed|work)|success (?:equals|is) false)\b")
 SUCCESSFUL_LOGIN = re.compile(r"\b(?:successful(?:ly)?|succeeded|success (?:equals|is) true)\b")
+EVENT_LOGIN_FILTER = re.compile(
+    r"\b(?:whose|with)\s+(?:login )?success\s+(?:equals|is(?: equal to)?)\s+(true|false)\b",
+    re.I,
+)
+EVENT_FIRST_PAID_FILTER = re.compile(
+    r"\b(?:whose|with)\s+(?:(?:the\s+)?payee(?:'s)?\s+)?"
+    r"(?:first[- ]paid date|(?:date\s+)?(?:the\s+)?(?:payee\s+was\s+)?first\s+paid|"
+    r"date\s+(?:they|the customer)\s+first\s+paid\s+(?:the\s+)?payee)"
+    r"\s+is\s+missing\s+or\s+null\b", re.I,
+)
 
 
 class ParseError(Exception):
@@ -125,9 +136,13 @@ def clean(s):
     return s.strip(" ,.;:")
 
 
-VALUE_START = (r'(?:QSTR\d+|the\s+(?:number|string)|true|false|null|-?\d+|'
+TYPED_VALUE_START = r'the\s+(?:number(?=\s+-?\d)|string(?=\s+QSTR\d))'
+VALUE_START = (rf'(?:QSTR\d+|{TYPED_VALUE_START}|true|false|null|-?\d+|'
                r'elderly|students?|salaried|business customers?|expat famil\w*|general customers?|'
                r'NPSB|BEFTN|RTGS|INTERNAL|ONLINE|POS|FRAUD|LEGIT|aged\s+\d+)\b')
+LIST_COMPARISON = re.compile(
+    r"\b(?:(?:one|none) of|contains any of)\b", re.I
+)
 
 
 # ---------------------------------------------------------------- grouping
@@ -145,22 +160,30 @@ def split_pair(s):
     second operand, so its parent's next separator must not be swallowed.
     """
     stack = []
+    operand_start = 0
     for token in re.finditer(r'\b(both|either|and|or)\b', s, re.I):
         word = token.group().lower()
         tail = s[token.end():].lstrip().lower()
-        if word == 'or' and re.match(r'(?:more|less|fewer|null)\b', tail):
+        if word == 'or' and re.match(r'(?:null\b|(?:more|less|fewer)\b(?!\s+than\b))', tail):
             continue
-        if word == 'or' and re.search(r'\btransfers?\s*$', s[:token.start()], re.I) \
-                and re.match(r'(?:logins?|mfs cash-outs?|card payments?|bill payments?)\b', tail):
-            continue
-        if word in ('and', 'or') and re.match(r'(?:QSTR\d+|true|false|-?\d+)\b',
-                                             s[token.end():].lstrip()):
+        if word == 'or':
+            # Published history keywords can combine two past event types.
+            left = s[operand_start:token.start()]
+            transfer_first = (re.search(r'\btransfers?\s*$', left, re.I)
+                              and re.match(r'(?:logins?|mfs cash-outs?|card payments?|bill payments?)\b', tail))
+            transfer_second = (re.search(r'\b(?:logins?|mfs cash-outs?)\s*$', left, re.I)
+                               and re.match(r'transfers?\b', tail))
+            if transfer_first or transfer_second:
+                continue
+        if (word in ('and', 'or') and re.match(VALUE_START, tail, re.I)
+                and LIST_COMPARISON.search(s, operand_start, token.start())):
             # Connectors between list values belong to the leaf, not the group.
             continue
         if word in ('both', 'either'):
             if word == 'both' and re.match(r'(?:ends|sides)\b', tail):
                 continue
             stack.append(['and' if word == 'both' else 'or', False])
+            operand_start = token.end()
             continue
         while stack and stack[-1][1]:
             stack.pop()
@@ -169,6 +192,7 @@ def split_pair(s):
                 prefix_end = re.match(r'(?:both|either)\s+', s, re.I).end()
                 return s[prefix_end:token.start()], s[token.end():]
             stack[-1][1] = True
+            operand_start = token.end()
     raise ParseError('unclosed both/either group')
 
 
@@ -213,18 +237,36 @@ def parse_cond(s, vals):
 
 
 def split_items(s):
-    parts = re.split(r"\s*;\s*|\s*,\s*(?:and|or)\s+(?!" + VALUE_START + r")|\s*,\s+(?!the\s+(?:number|string)\b)(?=(?:the|it|its|this|their|a|an|whether|either|both|it's|they|he|she)\b)", s)
+    separators = re.compile(
+        r"\s*;\s*|\s*,\s*(?:and|or)\s+|"
+        rf"\s*,\s+(?!{TYPED_VALUE_START})(?=(?:the|it|its|this|their|a|an|whether|either|both|it's|they|he|she)\b)",
+        re.I,
+    )
+    parts, start = [], 0
+    for sep in separators.finditer(s):
+        if (";" not in sep.group()
+                and re.match(VALUE_START, s[sep.end():], re.I)
+                and LIST_COMPARISON.search(s, start, sep.start())):
+            continue
+        parts.append(s[start:sep.start()])
+        start = sep.end()
+    parts.append(s[start:])
     return [clean(p) for p in parts if clean(p)]
 
 
 def split_top_and(s):
     """Split on ' and ' / ', and ' outside either/both constructs."""
-    tokens = re.split(r"(\s*,\s*and\s+|\s+and\s+|\s*,\s+(?!the\s+(?:number|string)\b)(?=(?:either|both|it's|it is|the|their|this)\b))", s)
+    tokens = re.split(
+        rf"(\s*,\s*and\s+|\s+and\s+|\s*,\s+(?!{TYPED_VALUE_START})(?=(?:either|both|it's|it is|the|their|this)\b))",
+        s,
+        flags=re.I,
+    )
     parts, cur, depth = [], "", 0
     for i, tok in enumerate(tokens):
         if i % 2 == 1:
             # separator
-            if i+1 < len(tokens) and re.match(VALUE_START, tokens[i+1].lstrip(), re.I):
+            if (i+1 < len(tokens) and re.match(VALUE_START, tokens[i+1].lstrip(), re.I)
+                    and LIST_COMPARISON.search(cur)):
                 cur += tok
                 continue
             if depth == 0 and cur.strip():
@@ -359,7 +401,13 @@ def parse_leaf(s, vals):
     # operator detection
     op = value = None
     subj = s
-    m = re.search(r"\bis\s+missing\s+or\s+null\b", low)
+    scan = s
+    if HISTORY_WINDOW.search(low):
+        # Filters on earlier events cannot supply the comparison on the feature.
+        # Keep offsets stable so a matched operator still slices the original text.
+        for event_filter in (EVENT_AMOUNT_FILTER, EVENT_LOGIN_FILTER, EVENT_FIRST_PAID_FILTER):
+            scan = event_filter.sub(lambda m: " " * len(m.group()), scan)
+    m = re.search(r"\bis\s+missing\s+or\s+null\b", scan, re.I)
     if m:
         op, value, subj = "is_missing", None, s[:m.start()]
     if op is None:
@@ -380,13 +428,10 @@ def parse_leaf(s, vals):
             op = "not_in" if "none of" in low else "in"
             value, subj = [], s[:re.search(r"\bis\s+(?:none|one)\s+of", low).start()]
     if op is None:
-        m = re.search(r"\b(?:is\s+not\s+equal\s+to|is\s+something\s+other\s+than|does\s+not\s+equal)\s+(.*)$", s, re.I)
+        m = re.search(r"\b(?:is\s+not\s+equal\s+to|is\s+something\s+other\s+than|does\s+not\s+equal)\s+(.*)$", scan, re.I)
         if m:
             op, value, subj = "neq", typed_value(m.group(1), vals), s[:m.start()]
     if op is None:
-        # A feature's fixed filter is not the comparison of its resulting value.
-        # Keep offsets stable so the subject still refers to the original text.
-        scan = EVENT_AMOUNT_FILTER.sub(lambda m: ' ' * len(m.group()), s)
         for pat, o in ((NUM + r"\s*(?:taka\s+|minutes?\s+|days?\s+|times\s+|percent\s+)?(?:ago\s+)?or\s+more", "gte"),
                        (r"at\s+least\s+" + NUM, "gte"),
                        (NUM + r"\s*(?:taka\s+|minutes?\s+|days?\s+|times\s+|percent\s+)?(?:ago\s+)?or\s+(?:less|fewer)", "lte"),
@@ -399,7 +444,7 @@ def parse_leaf(s, vals):
                 subj = s[:m.start()] + " NUMBER " + s[m.end():]
                 break
     if op is None:
-        m = re.search(r"\b(?i:equals|is\s+equal\s+to|is\s+exactly|is)\s+((?i:the\s+(?:number|string)\s+)?(?:QSTR\d+|-?\d+(?![\d-])|(?i:true|false|null)\b|[A-Z][A-Z0-9_+-]+\b))", s)
+        m = re.search(r"\b(?i:equals|is\s+equal\s+to|is\s+exactly|is)\s+((?i:the\s+(?:number|string)\s+)?(?:QSTR\d+|-?\d+(?![\d-])|(?i:true|false|null)\b|[A-Z][A-Z0-9_+-]+\b))", scan)
         if m:
             op, value, subj = "eq", typed_value(m.group(1), vals), s[:m.start()] + " " + s[m.end():]
     if op is None:
@@ -499,7 +544,7 @@ def identify_feature(low):
     kinds = _kinds(low)
     if re.search(r"(?:different|distinct) (?:mfs )?agents?", low):
         kind, field = "distinct", "agent_id"
-    elif re.search(r"(?:different|distinct) (?:(?:sending |sender )?accounts?|senders?|payers?)", low):
+    elif re.search(r"(?:different|distinct) (?:(?:sending |sender |source )?accounts?|senders?|payers?)", low):
         kind, field = "distinct", "account_id"
     elif re.search(r"(?:different|distinct) (?:customers|people)", low):
         kind, field = "distinct", "customer.id"
@@ -530,7 +575,10 @@ def identify_feature(low):
             kinds = {"DEVICE_CHANGE"}
     filt = None
     if "LOGIN" in kinds or re.search(r"failed to log in|failed login", low):
-        if FAILED_LOGIN.search(low):
+        login_filter = EVENT_LOGIN_FILTER.search(low)
+        if login_filter:
+            filt = login_filter.group(1)
+        elif FAILED_LOGIN.search(low):
             filt = "false"
             kinds = {"LOGIN"} if kind != "sum" else kinds | {"LOGIN"}
         elif SUCCESSFUL_LOGIN.search(low) or kind == "mins_since" and re.search(r"\b(?:logged|signed) in\b", low):
@@ -545,7 +593,7 @@ def identify_feature(low):
             filt = "small"
         else:
             return None
-    if re.search(r"never paid before|new payees?|payees? .* never", low):
+    if EVENT_FIRST_PAID_FILTER.search(low) or re.search(r"never paid before|new payees?|payees? .* never", low):
         filt = "new"
     key = _key(low, kinds)
     if key is None:

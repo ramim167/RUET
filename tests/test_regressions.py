@@ -178,6 +178,58 @@ class EngineRegressions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(next_body["facts"], {"f.last_memo": "food"})
         self.assertEqual((next_body["decision"], next_body["balance_after"]), ("APPROVE", 98999))
 
+    async def test_internal_rail_matches_a_nested_list_after_two_failed_logins(self):
+        rs = ruleset()
+        rs["rules"].append({
+            "id": "FAIL-AND-RAIL", "priority": 1, "enabled": True,
+            "text": "If both the rail is one of these: RTGS or INTERNAL and the number of "
+                    "earlier logins of the same customer whose success equals false in the "
+                    "45 minutes before this event equals the number 2, hold it as mule activity "
+                    "and keep checking the rest.",
+        })
+        n = Night(self.client, rs)
+        self.assertEqual((await n.post(n.start_event()))[1]["decision"], "ACK")
+        for seq, success in ((2, False), (3, True)):
+            await n.post(n.ev(seq, "LOGIN", seq, customer=CUST, device_id="D-1",
+                              geo="Dhaka", success=success))
+        status, body = await n.post(n.transfer(4, 4, 1000, rail="INTERNAL", payee="A-2"))
+        self.assertEqual((status, body["decision"], body["facts"]),
+                         (200, "APPROVE", {"f.failed_logins_45m": 1}))
+        await n.post(n.ev(5, "LOGIN", 5, customer=CUST, device_id="D-1",
+                          geo="Dhaka", success=False))
+        status, body = await n.post(n.transfer(6, 6, 1000, rail="INTERNAL", payee="A-2"))
+        self.assertEqual((status, body["decision"], body["matched_rules"], body["facts"]),
+                         (200, "HOLD", ["FAIL-AND-RAIL"], {"f.failed_logins_45m": 2}))
+
+    async def test_new_payee_total_uses_only_new_payees_at_the_inclusive_window_boundary(self):
+        n = Night(self.client, ruleset())
+        self.assertEqual((await n.post(n.start_event()))[1]["decision"], "ACK")
+
+        async def post_at(event, timestamp):
+            return await n.post(dict(event, ts=timestamp, received_at=timestamp))
+
+        await post_at(n.transfer(2, 1, 9000), "2026-12-10T22:59:59+06:00")
+        await post_at(n.transfer(3, 2, 1000), "2026-12-10T23:00:00+06:00")
+        await post_at(n.transfer(4, 3, 50000, first_seen="2026-12-01"),
+                      "2026-12-10T23:04:00+06:00")
+        update = ruleset()
+        update["rules"].append({
+            "id": "PAYEE-SUM", "priority": 1, "enabled": True,
+            "text": "If the sum of amounts over earlier transfers from the same account whose "
+                    "payee's first-paid date is missing or null in the 90 minutes before this event "
+                    "is at least 1000, hold it as mule activity and keep checking the rest.",
+        })
+        _, response = await post_at(n.ev(5, "RULES_UPDATE", 4, rules=update),
+                                    "2026-12-11T00:29:50+06:00")
+        self.assertEqual(response["decision"], "ACK")
+        for seq, timestamp, decision, total in (
+            (6, "2026-12-11T00:30:00+06:00", "HOLD", 1000),
+            (7, "2026-12-11T00:30:01+06:00", "APPROVE", 0),
+        ):
+            status, body = await post_at(n.transfer(seq, 5, 1000, first_seen="2026-12-01"), timestamp)
+            self.assertEqual((status, body["decision"], body["facts"]),
+                             (200, decision, {"f.out_new_sum_90m": total}))
+
     def partial_rules(self):
         return {'version': 'PARTIAL', 'default': {'decision': 'DECLINE', 'reason': 'MULE_ACTIVITY'},
                 'rules': [{'id': 'P', 'priority': 1, 'enabled': True, 'text': 'first valid rule'},

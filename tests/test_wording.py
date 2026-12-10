@@ -6,12 +6,81 @@ from app.parser import parse_rule
 
 class WordingTests(unittest.TestCase):
     def check_wording(self, subjects, fact, op, value):
-        expected = {"fact": fact, "op": op, "value": value}
+        self.check_condition(subjects, {"fact": fact, "op": op, "value": value})
+
+    def check_condition(self, subjects, expected):
         for subject in subjects:
             with self.subTest(subject=subject):
                 rule = parse_rule(f"If {subject}, hold it as mule activity and keep checking the rest.")
                 self.assertIsNotNone(rule)
                 self.assertEqual(rule["when"], expected)
+
+    def test_nested_groups_keep_both_rail_values(self):
+        rails = {"fact": "event.rail", "op": "in", "value": ["RTGS", "INTERNAL"]}
+        amount = {"fact": "event.amount", "op": "gte", "value": 100}
+        self.check_condition([
+            "either the rail is one of these: RTGS or INTERNAL or the amount is at least 100",
+        ], {"any": [rails, amount]})
+        self.check_condition([
+            "both the rail is one of these: RTGS and INTERNAL and the amount is at least 100",
+            "all of these: the rail is one of these: RTGS, and INTERNAL; the amount is at least 100",
+        ], {"all": [rails, amount]})
+        self.check_condition([
+            "either both the rail is one of these: RTGS and INTERNAL and the amount is at least 100 "
+            "or the memo is missing or null",
+        ], {"any": [{"all": [rails, amount]},
+                    {"fact": "event.memo", "op": "is_missing", "value": None}]})
+
+    def test_group_members_are_not_mistaken_for_list_values(self):
+        self.check_condition([
+            "the amount is at least 100 and elderly customers",
+            "all of these: the amount is at least 100, and elderly customers",
+        ], {"all": [{"fact": "event.amount", "op": "gte", "value": 100},
+                    {"fact": "event.customer.segment", "op": "eq", "value": "ELDERLY"}]})
+        self.check_condition([
+            "both the hour shown by a clock in Dhaka is one of these: the number 4 and the number 5 "
+            "and the number of earlier failed logins of the same customer in the previous 45 minutes "
+            "is at least 2",
+        ], {"all": [{"fact": "txn.hour", "op": "in", "value": [4, 5]},
+                    {"fact": "f.failed_logins_45m", "op": "gte", "value": 2}]})
+
+    def test_either_group_can_contain_a_history_feature_with_two_event_types(self):
+        self.check_condition([
+            "either the sum of amounts from earlier logins or transfers of the same customer "
+            "in the 60 minutes before this event is at least 500 or the amount is at least 1000",
+        ], {"any": [{"fact": "f.cust_amt_60m", "op": "gte", "value": 500},
+                    {"fact": "event.amount", "op": "gte", "value": 1000}]})
+
+    def test_either_separator_belongs_to_the_next_inequality(self):
+        self.check_condition([
+            "either the memo is missing or null or more than 2 failed logins occurred for the "
+            "same customer in the previous 45 minutes",
+        ], {"any": [{"fact": "event.memo", "op": "is_missing", "value": None},
+                    {"fact": "f.failed_logins_45m", "op": "gt", "value": 2}]})
+
+    def test_past_login_filter_does_not_replace_the_count_comparison(self):
+        self.check_wording([
+            "the number of earlier logins of the same customer whose success equals false "
+            "in the 45 minutes before this event equals the number 2",
+            "the number of earlier logins of the same customer whose login success is equal to false "
+            "in the 45 minutes before this event equals the number 2",
+        ], "f.failed_logins_45m", "eq", 2)
+
+    def test_past_payee_date_filter_does_not_replace_the_sum_comparison(self):
+        self.check_wording([
+            "the sum of amounts over earlier transfers from the same account whose payee’s first-paid date "
+            "is missing or null in the 90 minutes before this event is at least 1000",
+        ], "f.out_new_sum_90m", "gte", 1000)
+
+    def test_history_window_and_source_account_wording(self):
+        self.check_wording([
+            "the count of earlier card payments of this card in the 10 minutes immediately before this event "
+            "is at least 4",
+        ], "f.card_count_10m", "gte", 4)
+        self.check_wording([
+            "the number of different source accounts sending transfers to this payee in the 15 minutes "
+            "before this event, including the current one, is at least 2",
+        ], "f.senders_15m", "gte", 2)
 
     def test_latest_transfer_memo(self):
         self.check_wording([
